@@ -20,9 +20,15 @@ permissions:
   contents: read
   packages: read
 
+concurrency:
+  group: buddha-cms-example-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   PRERENDER_IMAGE: ${{ vars.BUDDHA_CMS_PRERENDER_IMAGE || 'ghcr.io/pjlammertyn/buddha-cms/prerender:latest' }}
-  DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET || 'sftp' }}
+  DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET || 'git' }}
+  EXAMPLE_SITE_REPO: ${{ vars.EXAMPLE_SITE_REPO || 'pjlammertyn/buddha-cms-example-site' }}
+  EXAMPLE_SITE_BRANCH: ${{ vars.EXAMPLE_SITE_BRANCH || 'main' }}
   MEDIA_STORAGE_DRAFT: ${{ vars.MEDIA_STORAGE_DRAFT || 'git' }}
   AI_BOT_ENABLED_LIVE: ${{ vars.AI_BOT_ENABLED_LIVE || 'true' }}
   ASSET_RETENTION_DAYS: ${{ vars.ASSET_RETENTION_DAYS || '14' }}
@@ -37,6 +43,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -58,20 +66,23 @@ jobs:
             "$PRERENDER_IMAGE" /out
 
       - name: Prerender HTML, Pagefind, and RAG index
+        env:
+          SITE_URL: ${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}
+          AI_BOT_ENABLED: ${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}
         run: |
           mkdir -p dist
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
-            -e AI_BOT_ENABLED="${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}" \
+            -e AI_BOT_ENABLED="$AI_BOT_ENABLED" \
             "$PRERENDER_IMAGE" \
             -task=all -site /app/site -frontend /app/frontend/dist -out /app/dist \
-            -base-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
+            -base-url "$SITE_URL" \
             -pagefind -rag
 
   # ===========================================================================
-  # Ordered 5-Step Production Static Deploy (pushes to live / manual dispatch)
+  # Change Detection (pushes to live / manual dispatch / weekly cleanup)
   # ===========================================================================
   detect_changes:
     if: (github.event_name == 'push' && github.ref_name == 'live') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -88,10 +99,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_REBUILD: ${{ inputs.full_rebuild }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "$EVENT_NAME" = "schedule" ]; then
             echo "full=false" >> "$GITHUB_OUTPUT"
             echo "frontend=false" >> "$GITHUB_OUTPUT"
             echo "html=false" >> "$GITHUB_OUTPUT"
@@ -102,7 +117,7 @@ jobs:
             exit 0
           fi
 
-          if [ "${{ inputs.full_rebuild }}" = "true" ] || ! git rev-parse HEAD~1 >/dev/null 2>&1; then
+          if [ "$FULL_REBUILD" = "true" ] || ! git rev-parse HEAD~1 >/dev/null 2>&1; then
             echo "full=true" >> "$GITHUB_OUTPUT"
             echo "frontend=true" >> "$GITHUB_OUTPUT"
             echo "html=true" >> "$GITHUB_OUTPUT"
@@ -122,7 +137,7 @@ jobs:
           echo "$FILES" | grep -Eq '^(content/|schemas/|media_lib/)' && SEARCH=true || SEARCH=false
 
           if [ "$FE" = "true" ]; then HTML=true; fi
-          CHANGED_CSV=$(echo "$FILES" | tr '\n' ',' | sed 's/,$//')
+          CHANGED_CSV=$(printf '%s\n' "$FILES" | tr '\n' ',' | sed 's/,$//')
 
           echo "frontend=$FE" >> "$GITHUB_OUTPUT"
           echo "html=$HTML" >> "$GITHUB_OUTPUT"
@@ -131,12 +146,151 @@ jobs:
           echo "search=$SEARCH" >> "$GITHUB_OUTPUT"
           echo "changed_args=$CHANGED_CSV" >> "$GITHUB_OUTPUT"
 
+  # ===========================================================================
+  # Default Target: Publish Prerendered Static Site to Git Repo (DEPLOY_TARGET=git)
+  # ===========================================================================
+  publish_static_repo:
+    name: Build & Publish to Static Site Repo
+    needs: detect_changes
+    if: github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') == 'git'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify target repo credentials are configured
+        env:
+          HAS_KEY: ${{ secrets.EXAMPLE_SITE_DEPLOY_KEY != '' }}
+          HAS_TOKEN: ${{ secrets.EXAMPLE_SITE_PUSH_TOKEN != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ] && [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::Missing credentials to push to target repo. Configure secret EXAMPLE_SITE_DEPLOY_KEY (recommended write-enabled SSH deploy key on the target repo) or EXAMPLE_SITE_PUSH_TOKEN."
+            exit 1
+          fi
+
+      - name: Checkout site source repo
+        uses: actions/checkout@v6
+        with:
+          path: src
+          persist-credentials: false
+
+      - name: Checkout target static site repo
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ vars.EXAMPLE_SITE_REPO || 'pjlammertyn/buddha-cms-example-site' }}
+          ref: ${{ vars.EXAMPLE_SITE_BRANCH || 'main' }}
+          path: target
+          ssh-key: ${{ secrets.EXAMPLE_SITE_DEPLOY_KEY }}
+          token: ${{ secrets.EXAMPLE_SITE_PUSH_TOKEN || github.token }}
+          persist-credentials: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Restore RAG embedding cache
+        uses: actions/cache@v5
+        with:
+          path: .cache/rag
+          key: rag-embed-cache-${{ github.sha }}
+          restore-keys: |
+            rag-embed-cache-
+
+      - name: Build frontend bundle inside prerender container
+        run: |
+          mkdir -p .out-frontend
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/src:/app/site:ro" \
+            -v "$PWD/.out-frontend:/out" \
+            --entrypoint /app/build-frontend.sh \
+            "$PRERENDER_IMAGE" /out
+
+      - name: Prerender complete site (HTML, media, Pagefind, RAG)
+        env:
+          IS_FULL: ${{ needs.detect_changes.outputs.full }}
+          CHANGED_ARGS: ${{ needs.detect_changes.outputs.changed_args }}
+          SITE_URL: ${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}
+          AI_BOT_ENABLED: ${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}
+          RAG_EMBED_API_URL: ${{ vars.RAG_EMBED_API_URL }}
+          RAG_EMBED_MODEL: ${{ vars.RAG_EMBED_MODEL || 'bge-m3' }}
+          RAG_EMBED_API_KEY: ${{ secrets.RAG_EMBED_API_KEY }}
+        run: |
+          mkdir -p dist .cache/rag
+          if [ -f target/sitemap.xml ]; then
+            rsync -a \
+              --exclude='.git' \
+              --exclude='README.md' \
+              --exclude='CNAME' \
+              --exclude='.nojekyll' \
+              target/ dist/
+          fi
+
+          ARGS=(
+            -task=all
+            -site /app/site
+            -frontend /app/frontend/dist
+            -out /app/dist
+            -base-url "$SITE_URL"
+            -pagefind
+            -prune-assets-days="$ASSET_RETENTION_DAYS"
+          )
+          if [ "$AI_BOT_ENABLED" = "true" ]; then
+            ARGS+=(-rag)
+          fi
+          if [ "$IS_FULL" != "true" ] && [ -n "$CHANGED_ARGS" ] && [ -f dist/sitemap.xml ]; then
+            ARGS+=("-changed=$CHANGED_ARGS")
+          fi
+
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/src:/app/site:ro" \
+            -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
+            -v "$PWD/dist:/app/dist" \
+            -v "$PWD/.cache/rag:/app/.cache/rag" \
+            -e AI_BOT_ENABLED="$AI_BOT_ENABLED" \
+            -e RAG_EMBED_API_URL="$RAG_EMBED_API_URL" \
+            -e RAG_EMBED_MODEL="$RAG_EMBED_MODEL" \
+            -e RAG_EMBED_API_KEY="$RAG_EMBED_API_KEY" \
+            -e RAG_EMBED_CACHE_PATH="/app/.cache/rag/embed-cache.json" \
+            "$PRERENDER_IMAGE" \
+            "${ARGS[@]}"
+
+      - name: Sync dist/ and push to target static site repository
+        env:
+          TARGET_BRANCH: ${{ vars.EXAMPLE_SITE_BRANCH || 'main' }}
+          EXAMPLE_SITE_CNAME: ${{ vars.EXAMPLE_SITE_CNAME }}
+        run: |
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='README.md' \
+            --exclude='CNAME' \
+            dist/ target/
+          touch target/.nojekyll
+          if [ -n "$EXAMPLE_SITE_CNAME" ]; then
+            printf '%s\n' "$EXAMPLE_SITE_CNAME" > target/CNAME
+          fi
+
+          cd target
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No prerendered output changes to publish."
+            exit 0
+          fi
+          git commit -m "deploy: prerender from ${GITHUB_REPOSITORY}@${GITHUB_SHA:0:7}"
+          git push origin "HEAD:${TARGET_BRANCH}"
+
+  # ===========================================================================
+  # Alternative Target: Ordered 5-Step Production Deploy (DEPLOY_TARGET=sftp|s3)
+  # ===========================================================================
   step1_build_and_upload_frontend:
     needs: detect_changes
-    if: github.event_name != 'schedule' && (needs.detect_changes.outputs.frontend == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.detect_changes.outputs.frontend == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -160,16 +314,20 @@ jobs:
           SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
           SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY }}
           SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
+          SFTP_REMOTE_DIR: ${{ vars.SFTP_REMOTE_DIR }}
+          SFTP_USER: ${{ vars.SFTP_USER }}
+          SFTP_HOST: ${{ vars.SFTP_HOST }}
+          SFTP_PORT: ${{ vars.SFTP_PORT || '22' }}
         run: |
           sudo apt-get update && sudo apt-get install -y lftp openssh-client
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          echo "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
           if [ -n "$SFTP_SSH_KEY" ]; then
-            echo "$SFTP_SSH_KEY" | base64 -d > ~/.ssh/id_deploy || printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+            printf '%s' "$SFTP_SSH_KEY" | base64 -d > ~/.ssh/id_deploy || printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
             chmod 600 ~/.ssh/id_deploy
-            lftp -e "set sftp:connect-program 'ssh -a -x -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts'; mirror -R --only-newer .out-frontend/assets '${{ vars.SFTP_REMOTE_DIR }}/static/assets'; quit" -u "${{ vars.SFTP_USER }}", "sftp://${{ vars.SFTP_HOST }}:${{ vars.SFTP_PORT || 22 }}"
+            lftp -e "set sftp:connect-program 'ssh -a -x -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts'; mirror -R --only-newer .out-frontend/assets '${SFTP_REMOTE_DIR}/static/assets'; quit" -u "$SFTP_USER", "sftp://${SFTP_HOST}:${SFTP_PORT}"
           else
-            LFTP_PASSWORD="$SFTP_PASSWORD" lftp --env-password -e "set sftp:connect-program 'ssh -a -x -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts'; mirror -R --only-newer .out-frontend/assets '${{ vars.SFTP_REMOTE_DIR }}/static/assets'; quit" -u "${{ vars.SFTP_USER }}" "sftp://${{ vars.SFTP_HOST }}:${{ vars.SFTP_PORT || 22 }}"
+            LFTP_PASSWORD="$SFTP_PASSWORD" lftp --env-password -e "set sftp:connect-program 'ssh -a -x -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts'; mirror -R --only-newer .out-frontend/assets '${SFTP_REMOTE_DIR}/static/assets'; quit" -u "$SFTP_USER" "sftp://${SFTP_HOST}:${SFTP_PORT}"
           fi
 
       - name: Upload hashed frontend assets (S3)
@@ -178,10 +336,14 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ vars.S3_ENDPOINT_URL }}
         run: |
-          aws s3 sync .out-frontend/assets "s3://${{ vars.S3_BUCKET }}/static/assets" \
-            --cache-control "public, max-age=31536000, immutable" \
-            ${{ vars.S3_ENDPOINT_URL && format('--endpoint-url {0}', vars.S3_ENDPOINT_URL) || '' }}
+          AWS_ARGS=(s3 sync .out-frontend/assets "s3://${S3_BUCKET}/static/assets" --cache-control "public, max-age=31536000, immutable")
+          if [ -n "$S3_ENDPOINT_URL" ]; then
+            AWS_ARGS+=(--endpoint-url "$S3_ENDPOINT_URL")
+          fi
+          aws "${AWS_ARGS[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -190,10 +352,12 @@ jobs:
 
   step2_prerender_html_and_forms:
     needs: [detect_changes, step1_build_and_upload_frontend]
-    if: always() && github.event_name != 'schedule' && (needs.step1_build_and_upload_frontend.result == 'success' || needs.step1_build_and_upload_frontend.result == 'skipped') && (needs.detect_changes.outputs.html == 'true' || needs.detect_changes.outputs.forms == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.step1_build_and_upload_frontend.result == 'success' || needs.step1_build_and_upload_frontend.result == 'skipped') && (needs.detect_changes.outputs.html == 'true' || needs.detect_changes.outputs.forms == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -225,21 +389,30 @@ jobs:
           fi
 
       - name: Run incremental HTML prerender inside container
+        env:
+          IS_FULL: ${{ needs.detect_changes.outputs.full }}
+          CHANGED_ARGS: ${{ needs.detect_changes.outputs.changed_args }}
+          SITE_URL: ${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}
+          AI_BOT_ENABLED: ${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}
         run: |
           mkdir -p dist
-          CHANGED_FLAG=""
-          if [ "${{ needs.detect_changes.outputs.full }}" != "true" ] && [ -n "${{ needs.detect_changes.outputs.changed_args }}" ] && [ -f dist/sitemap.xml ]; then
-            CHANGED_FLAG="-changed=${{ needs.detect_changes.outputs.changed_args }}"
+          ARGS=(
+            -task=html
+            -site /app/site
+            -frontend /app/frontend/dist
+            -out /app/dist
+            -base-url "$SITE_URL"
+          )
+          if [ "$IS_FULL" != "true" ] && [ -n "$CHANGED_ARGS" ] && [ -f dist/sitemap.xml ]; then
+            ARGS+=("-changed=$CHANGED_ARGS")
           fi
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
-            -e AI_BOT_ENABLED="${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}" \
+            -e AI_BOT_ENABLED="$AI_BOT_ENABLED" \
             "$PRERENDER_IMAGE" \
-            -task=html -site /app/site -frontend /app/frontend/dist -out /app/dist \
-            -base-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
-            $CHANGED_FLAG
+            "${ARGS[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -250,19 +423,23 @@ jobs:
 
   step3_upload_media:
     needs: [detect_changes, step2_prerender_html_and_forms]
-    if: always() && github.event_name != 'schedule' && (needs.step2_prerender_html_and_forms.result == 'success' || needs.step2_prerender_html_and_forms.result == 'skipped') && (vars.MEDIA_STORAGE_DRAFT || 'git') == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.step2_prerender_html_and_forms.result == 'success' || needs.step2_prerender_html_and_forms.result == 'skipped') && (vars.MEDIA_STORAGE_DRAFT || 'git') == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Note media upload configuration
         run: echo "Configure SFTP/S3 sync of ./media_lib to static/media_lib here (matches README.md Step 3)."
 
   step4_prerender_pagefind:
     needs: [detect_changes, step3_upload_media]
-    if: always() && github.event_name != 'schedule' && (needs.step3_upload_media.result == 'success' || needs.step3_upload_media.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.step3_upload_media.result == 'success' || needs.step3_upload_media.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -282,10 +459,12 @@ jobs:
 
   step5_prerender_rag:
     needs: [detect_changes, step4_prerender_pagefind]
-    if: always() && github.event_name != 'schedule' && vars.AI_BOT_ENABLED_LIVE != 'false' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && vars.AI_BOT_ENABLED_LIVE != 'false' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -301,25 +480,31 @@ jobs:
           restore-keys: |
             rag-embed-cache-
       - name: Run RAG index builder inside container
+        env:
+          RAG_EMBED_API_URL: ${{ vars.RAG_EMBED_API_URL }}
+          RAG_EMBED_MODEL: ${{ vars.RAG_EMBED_MODEL || 'bge-m3' }}
+          RAG_EMBED_API_KEY: ${{ secrets.RAG_EMBED_API_KEY }}
         run: |
           mkdir -p dist .cache/rag
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/dist:/app/dist" \
             -v "$PWD/.cache/rag:/app/.cache/rag" \
-            -e RAG_EMBED_API_URL="${{ vars.RAG_EMBED_API_URL }}" \
-            -e RAG_EMBED_MODEL="${{ vars.RAG_EMBED_MODEL || 'bge-m3' }}" \
-            -e RAG_EMBED_API_KEY="${{ secrets.RAG_EMBED_API_KEY }}" \
+            -e RAG_EMBED_API_URL="$RAG_EMBED_API_URL" \
+            -e RAG_EMBED_MODEL="$RAG_EMBED_MODEL" \
+            -e RAG_EMBED_API_KEY="$RAG_EMBED_API_KEY" \
             -e RAG_EMBED_CACHE_PATH="/app/.cache/rag/embed-cache.json" \
             "$PRERENDER_IMAGE" \
             -task=rag -site /app/site -out /app/dist
 
   cleanup_old_assets:
     needs: detect_changes
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
