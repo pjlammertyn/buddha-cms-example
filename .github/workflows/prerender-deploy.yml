@@ -35,7 +35,7 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == 'draft')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Pull Buddha-CMS prerender container
         run: docker pull "$PRERENDER_IMAGE"
@@ -77,7 +77,7 @@ jobs:
       search: ${{ steps.changes.outputs.search }}
       changed_args: ${{ steps.changes.outputs.changed_args }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 2
 
@@ -128,7 +128,7 @@ jobs:
     if: github.event_name != 'schedule' && (needs.detect_changes.outputs.frontend == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Build frontend bundle inside prerender container
         run: |
@@ -168,7 +168,7 @@ jobs:
             --cache-control "public, max-age=31536000, immutable" \
             ${{ vars.S3_ENDPOINT_URL && format('--endpoint-url {0}', vars.S3_ENDPOINT_URL) || '' }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: .out-frontend
@@ -178,10 +178,10 @@ jobs:
     if: always() && github.event_name != 'schedule' && (needs.step1_build_and_upload_frontend.result == 'success' || needs.step1_build_and_upload_frontend.result == 'skipped') && (needs.detect_changes.outputs.html == 'true' || needs.detect_changes.outputs.forms == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Restore previous dist cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist
           key: live-dist-${{ github.sha }}
@@ -189,7 +189,7 @@ jobs:
             live-dist-
 
       - name: Obtain frontend bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         continue-on-error: true
         with:
           name: frontend-dist
@@ -219,7 +219,7 @@ jobs:
             -ai-bot=${{ vars.AI_BOT_ENABLED_LIVE != 'false' }} \
             $CHANGED_FLAG
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: live-dist-html
           path: |
@@ -231,7 +231,7 @@ jobs:
     if: github.event_name != 'schedule' && env.MEDIA_STORAGE_DRAFT == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Note media upload configuration
         run: echo "Configure SFTP/S3 sync of ./media_lib to static/media_lib here (matches README.md Step 3)."
 
@@ -240,7 +240,7 @@ jobs:
     if: always() && github.event_name != 'schedule' && (needs.step3_upload_media.result == 'success' || needs.step3_upload_media.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Run Pagefind indexer inside container
         run: |
           mkdir -p dist
@@ -255,8 +255,8 @@ jobs:
     if: always() && github.event_name != 'schedule' && env.AI_BOT_ENABLED_LIVE == 'true' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v5
         with:
           path: .cache/rag
           key: rag-embed-cache-${{ github.sha }}
@@ -281,9 +281,9 @@ jobs:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Restore dist cache and prune stale hashed assets
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist
           key: live-prune-${{ github.run_id }}
