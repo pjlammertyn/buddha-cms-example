@@ -26,9 +26,7 @@ concurrency:
 
 env:
   PRERENDER_IMAGE: ${{ vars.BUDDHA_CMS_PRERENDER_IMAGE || 'ghcr.io/pjlammertyn/buddha-cms/prerender:latest' }}
-  DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET || 'git' }}
-  EXAMPLE_SITE_REPO: ${{ vars.EXAMPLE_SITE_REPO || 'pjlammertyn/buddha-cms-example-site' }}
-  EXAMPLE_SITE_BRANCH: ${{ vars.EXAMPLE_SITE_BRANCH || 'main' }}
+  DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET || 'pages' }}
   MEDIA_STORAGE_DRAFT: ${{ vars.MEDIA_STORAGE_DRAFT || 'git' }}
   AI_BOT_ENABLED_LIVE: ${{ vars.AI_BOT_ENABLED_LIVE || 'true' }}
   ASSET_RETENTION_DAYS: ${{ vars.ASSET_RETENTION_DAYS || '14' }}
@@ -147,39 +145,26 @@ jobs:
           echo "changed_args=$CHANGED_CSV" >> "$GITHUB_OUTPUT"
 
   # ===========================================================================
-  # Default Target: Publish Prerendered Static Site to Git Repo (DEPLOY_TARGET=git)
+  # Default Target: Build & Deploy Directly to GitHub Pages (DEPLOY_TARGET=pages)
   # ===========================================================================
-  publish_static_repo:
-    name: Build & Publish to Static Site Repo
+  deploy_github_pages:
+    name: Build & Deploy to GitHub Pages
     needs: detect_changes
-    if: github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') == 'git'
+    if: github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'pages') == 'pages'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Verify target repo credentials are configured
-        env:
-          HAS_KEY: ${{ secrets.EXAMPLE_SITE_DEPLOY_KEY != '' }}
-          HAS_TOKEN: ${{ secrets.EXAMPLE_SITE_PUSH_TOKEN != '' }}
-        run: |
-          if [ "$HAS_KEY" != "true" ] && [ "$HAS_TOKEN" != "true" ]; then
-            echo "::error::Missing credentials to push to target repo. Configure secret EXAMPLE_SITE_DEPLOY_KEY (recommended write-enabled SSH deploy key on the target repo) or EXAMPLE_SITE_PUSH_TOKEN."
-            exit 1
-          fi
-
       - name: Checkout site source repo
         uses: actions/checkout@v6
         with:
-          path: src
           persist-credentials: false
-
-      - name: Checkout target static site repo
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ vars.EXAMPLE_SITE_REPO || 'pjlammertyn/buddha-cms-example-site' }}
-          ref: ${{ vars.EXAMPLE_SITE_BRANCH || 'main' }}
-          path: target
-          ssh-key: ${{ secrets.EXAMPLE_SITE_DEPLOY_KEY }}
-          token: ${{ secrets.EXAMPLE_SITE_PUSH_TOKEN || github.token }}
-          persist-credentials: true
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -187,6 +172,18 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Restore previous dist cache
+        uses: actions/cache@v5
+        with:
+          path: dist
+          key: live-pages-dist-${{ github.sha }}
+          restore-keys: |
+            live-pages-dist-
 
       - name: Restore RAG embedding cache
         uses: actions/cache@v5
@@ -200,7 +197,7 @@ jobs:
         run: |
           mkdir -p .out-frontend
           docker run --rm --user "$(id -u):$(id -g)" \
-            -v "$PWD/src:/app/site:ro" \
+            -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/out" \
             --entrypoint /app/build-frontend.sh \
             "$PRERENDER_IMAGE" /out
@@ -209,22 +206,20 @@ jobs:
         env:
           IS_FULL: ${{ needs.detect_changes.outputs.full }}
           CHANGED_ARGS: ${{ needs.detect_changes.outputs.changed_args }}
-          SITE_URL: ${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}
+          SITE_URL_LIVE: ${{ vars.SITE_URL_LIVE }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           AI_BOT_ENABLED: ${{ vars.AI_BOT_ENABLED_LIVE == 'true' }}
           RAG_EMBED_API_URL: ${{ vars.RAG_EMBED_API_URL }}
           RAG_EMBED_MODEL: ${{ vars.RAG_EMBED_MODEL || 'bge-m3' }}
           RAG_EMBED_API_KEY: ${{ secrets.RAG_EMBED_API_KEY }}
         run: |
           mkdir -p dist .cache/rag
-          if [ -f target/sitemap.xml ]; then
-            rsync -a \
-              --exclude='.git' \
-              --exclude='.github' \
-              --exclude='README.md' \
-              --exclude='CNAME' \
-              --exclude='.nojekyll' \
-              target/ dist/
+          SITE_URL="$SITE_URL_LIVE"
+          if [ -z "$SITE_URL" ] && [ -n "$PAGES_ORIGIN" ]; then
+            SITE_URL="${PAGES_ORIGIN}${PAGES_BASE_PATH}"
           fi
+          SITE_URL="${SITE_URL:-https://www.zenithmedical.example}"
 
           ARGS=(
             -task=all
@@ -243,7 +238,7 @@ jobs:
           fi
 
           docker run --rm --user "$(id -u):$(id -g)" \
-            -v "$PWD/src:/app/site:ro" \
+            -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
             -v "$PWD/.cache/rag:/app/.cache/rag" \
@@ -255,39 +250,186 @@ jobs:
             "$PRERENDER_IMAGE" \
             "${ARGS[@]}"
 
-      - name: Sync dist/ and push to target static site repository
+      - name: Stage _site/ and rewrite paths for GitHub Pages base_path
         env:
-          TARGET_BRANCH: ${{ vars.EXAMPLE_SITE_BRANCH || 'main' }}
-          EXAMPLE_SITE_CNAME: ${{ vars.EXAMPLE_SITE_CNAME }}
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: |
-          rsync -a --delete \
-            --exclude='.git' \
-            --exclude='.github' \
-            --exclude='README.md' \
-            --exclude='CNAME' \
-            dist/ target/
-          touch target/.nojekyll
-          if [ -n "$EXAMPLE_SITE_CNAME" ]; then
-            printf '%s\n' "$EXAMPLE_SITE_CNAME" > target/CNAME
-          fi
+          rm -rf _site && mkdir -p _site
+          rsync -a --exclude='*.br' --exclude='*.gz' --exclude='*.dcz' dist/ _site/
+          touch _site/.nojekyll
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
 
-          cd target
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "No prerendered output changes to publish."
-            exit 0
-          fi
-          git commit -m "deploy: prerender from ${GITHUB_REPOSITORY}@${GITHUB_SHA:0:7}"
-          git push origin "HEAD:${TARGET_BRANCH}"
+          bp = os.environ.get("BASE_PATH", "").strip().rstrip("/")
+          if not bp:
+              print("No base_path (root domain) — skipping subpath rewrite.")
+              raise SystemExit(0)
+          if not bp.startswith("/"):
+              bp = "/" + bp
+
+          site = pathlib.Path("_site")
+
+          def prefix(url: str) -> str:
+              if url.startswith("/") and not url.startswith("//") and url != bp and not url.startswith(bp + "/"):
+                  return bp + url
+              return url
+
+          attr_re = re.compile(
+              r'\b(href|src|action|poster|data-src|data-href|data-url)=(["\'])(/(?!/)[^"\']*)\2'
+          )
+          meta_re = re.compile(
+              r'(<meta\b[^>]*\bcontent=)(["\'])(/static/[^"\']*)\2',
+              re.IGNORECASE,
+          )
+          srcset_re = re.compile(
+              r'\b((?:image)?srcset)=(["\'])(.*?)\2',
+              re.IGNORECASE | re.DOTALL,
+          )
+          importmap_re = re.compile(
+              r'(<script\b[^>]*\btype=(["\'])importmap\2[^>]*>)(.*?)(</script>)',
+              re.IGNORECASE | re.DOTALL,
+          )
+          specrules_re = re.compile(
+              r'(<script\b[^>]*\btype=(["\'])speculationrules\2[^>]*>)(.*?)(</script>)',
+              re.IGNORECASE | re.DOTALL,
+          )
+          css_url_re = re.compile(
+              r'url\((["\']?)(/static/[^)"\']*)\1\)',
+              re.IGNORECASE,
+          )
+          js_path_re = re.compile(
+              r'(["\'])(/(?:static|pagefind|en/search|zoeken|fr/recherche)/)'
+          )
+
+          def rewrite_srcset(match: re.Match) -> str:
+              attr, quote, value = match.group(1), match.group(2), match.group(3)
+              parts = []
+              for candidate in value.split(","):
+                  leading = candidate[: len(candidate) - len(candidate.lstrip())]
+                  stripped = candidate.lstrip()
+                  if not stripped:
+                      parts.append(candidate)
+                      continue
+                  tokens = stripped.split(None, 1)
+                  url = prefix(tokens[0])
+                  rest = (" " + tokens[1]) if len(tokens) > 1 else ""
+                  parts.append(f"{leading}{url}{rest}")
+              return f"{attr}={quote}{','.join(parts)}{quote}"
+
+          def rewrite_importmap(match: re.Match) -> str:
+              open_tag, _, body, close_tag = match.groups()
+              data = json.loads(body)
+              if isinstance(data.get("imports"), dict):
+                  data["imports"] = {k: prefix(v) if isinstance(v, str) else v for k, v in data["imports"].items()}
+              if isinstance(data.get("scopes"), dict):
+                  new_scopes = {}
+                  for sk, sv in data["scopes"].items():
+                      nsk = prefix(sk) if isinstance(sk, str) else sk
+                      if isinstance(sv, dict):
+                          new_scopes[nsk] = {k: prefix(v) if isinstance(v, str) else v for k, v in sv.items()}
+                      else:
+                          new_scopes[nsk] = sv
+                  data["scopes"] = new_scopes
+              return f"{open_tag}{json.dumps(data, separators=(',', ':'))}{close_tag}"
+
+          def rewrite_href_matches(obj):
+              if isinstance(obj, dict):
+                  out = {}
+                  for k, v in obj.items():
+                      if k == "href_matches":
+                          if isinstance(v, str):
+                              out[k] = prefix(v)
+                          elif isinstance(v, list):
+                              out[k] = [prefix(item) if isinstance(item, str) else item for item in v]
+                          else:
+                              out[k] = v
+                      else:
+                          out[k] = rewrite_href_matches(v)
+                  return out
+              if isinstance(obj, list):
+                  return [rewrite_href_matches(item) for item in obj]
+              return obj
+
+          def rewrite_specrules(match: re.Match) -> str:
+              open_tag, _, body, close_tag = match.groups()
+              data = rewrite_href_matches(json.loads(body))
+              return f"{open_tag}{json.dumps(data, separators=(',', ':'))}{close_tag}"
+
+          html_count = 0
+          for path in site.rglob("*.html"):
+              text = path.read_text(encoding="utf-8")
+              updated = attr_re.sub(lambda m: f"{m.group(1)}={m.group(2)}{prefix(m.group(3))}{m.group(2)}", text)
+              updated = meta_re.sub(lambda m: f"{m.group(1)}{m.group(2)}{prefix(m.group(3))}{m.group(2)}", updated)
+              updated = srcset_re.sub(rewrite_srcset, updated)
+              updated = importmap_re.sub(rewrite_importmap, updated)
+              updated = specrules_re.sub(rewrite_specrules, updated)
+              updated = css_url_re.sub(lambda m: f"url({m.group(1)}{prefix(m.group(2))}{m.group(1)})", updated)
+              updated = updated.replace('location.pathname==="/"', f'(location.pathname==="{bp}/"||location.pathname==="{bp}")')
+              updated = updated.replace('location.replace("/"+s+"/")', f'location.replace("{bp}/"+s+"/")')
+              if updated != text:
+                  path.write_text(updated, encoding="utf-8")
+                  html_count += 1
+
+          css_count = 0
+          assets_dir = site / "static" / "assets"
+          if assets_dir.is_dir():
+              for path in assets_dir.rglob("*.css"):
+                  text = path.read_text(encoding="utf-8")
+                  updated = css_url_re.sub(lambda m: f"url({m.group(1)}{prefix(m.group(2))}{m.group(1)})", text)
+                  if updated != text:
+                      path.write_text(updated, encoding="utf-8")
+                      css_count += 1
+
+              js_count = 0
+              for path in assets_dir.rglob("*.js"):
+                  text = path.read_text(encoding="utf-8")
+                  updated = js_path_re.sub(rf"\1{bp}\2", text)
+                  if updated != text:
+                      path.write_text(updated, encoding="utf-8")
+                      js_count += 1
+          else:
+              js_count = 0
+
+          manifest_count = 0
+          manifest = site / "manifest.webmanifest"
+          if manifest.is_file():
+              raw = manifest.read_text(encoding="utf-8")
+              data = json.loads(raw)
+              if isinstance(data.get("start_url"), str):
+                  data["start_url"] = prefix(data["start_url"])
+              if isinstance(data.get("icons"), list):
+                  for icon in data["icons"]:
+                      if isinstance(icon, dict) and isinstance(icon.get("src"), str):
+                          icon["src"] = prefix(icon["src"])
+              updated = json.dumps(data, indent=2) + "\n"
+              if updated != raw:
+                  manifest.write_text(updated, encoding="utf-8")
+                  manifest_count = 1
+
+          print(
+              f"Rewrote paths with BASE_PATH={bp}: "
+              f"{html_count} HTML, {css_count} CSS, {js_count} JS, {manifest_count} manifest."
+          )
+          PY
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
 
   # ===========================================================================
   # Alternative Target: Ordered 5-Step Production Deploy (DEPLOY_TARGET=sftp|s3)
   # ===========================================================================
   step1_build_and_upload_frontend:
     needs: detect_changes
-    if: github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.detect_changes.outputs.frontend == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'pages') != 'pages' && (needs.detect_changes.outputs.frontend == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -354,7 +496,7 @@ jobs:
 
   step2_prerender_html_and_forms:
     needs: [detect_changes, step1_build_and_upload_frontend]
-    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.step1_build_and_upload_frontend.result == 'success' || needs.step1_build_and_upload_frontend.result == 'skipped') && (needs.detect_changes.outputs.html == 'true' || needs.detect_changes.outputs.forms == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'pages') != 'pages' && (needs.step1_build_and_upload_frontend.result == 'success' || needs.step1_build_and_upload_frontend.result == 'skipped') && (needs.detect_changes.outputs.html == 'true' || needs.detect_changes.outputs.forms == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -425,7 +567,7 @@ jobs:
 
   step3_upload_media:
     needs: [detect_changes, step2_prerender_html_and_forms]
-    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.step2_prerender_html_and_forms.result == 'success' || needs.step2_prerender_html_and_forms.result == 'skipped') && (vars.MEDIA_STORAGE_DRAFT || 'git') == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'pages') != 'pages' && (needs.step2_prerender_html_and_forms.result == 'success' || needs.step2_prerender_html_and_forms.result == 'skipped') && (vars.MEDIA_STORAGE_DRAFT || 'git') == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -436,7 +578,7 @@ jobs:
 
   step4_prerender_pagefind:
     needs: [detect_changes, step3_upload_media]
-    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && (needs.step3_upload_media.result == 'success' || needs.step3_upload_media.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'pages') != 'pages' && (needs.step3_upload_media.result == 'success' || needs.step3_upload_media.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -461,7 +603,7 @@ jobs:
 
   step5_prerender_rag:
     needs: [detect_changes, step4_prerender_pagefind]
-    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git' && vars.AI_BOT_ENABLED_LIVE != 'false' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (vars.DEPLOY_TARGET || 'pages') != 'pages' && vars.AI_BOT_ENABLED_LIVE != 'false' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -501,7 +643,7 @@ jobs:
 
   cleanup_old_assets:
     needs: detect_changes
-    if: github.event_name == 'schedule' && (vars.DEPLOY_TARGET || 'git') != 'git'
+    if: github.event_name == 'schedule' && (vars.DEPLOY_TARGET || 'pages') != 'pages'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
