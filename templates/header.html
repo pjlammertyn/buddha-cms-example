@@ -1,5 +1,17 @@
 {{define "site_header"}}
 <header class="site-header">
+  {{if not .IsDraft}}
+  <div class="demo-notice-bar" role="note">
+    <div class="container demo-notice-inner">
+      <span class="demo-notice-pill">Demo</span>
+      {{if eq .CurrentLang "nl"}}
+      <span>Prerendered statische demo van <strong>Buddha-CMS</strong> &mdash; zonder API-webservice (interactieve formulieren werken niet) en zonder AI-chatbot.</span>
+      {{else}}
+      <span>Prerendered static <strong>Buddha-CMS</strong> demo &mdash; hosted without the API webservice (interactive forms will not work) and without the AI chatbot.</span>
+      {{end}}
+    </div>
+  </div>
+  {{end}}
   <div class="container site-header-inner">
     <a class="brand" href="{{.HomeURL}}" aria-label="{{.Settings.SiteTitle}} — Home">
       <img class="brand-logo" src="/static/media_lib/zenith-logo-fca4c1e3/zenith-logo.svg" alt="{{.Settings.SiteTitle}}" width="220" height="56" decoding="async" />
