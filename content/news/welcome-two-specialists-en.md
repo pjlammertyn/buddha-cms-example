@@ -7,7 +7,7 @@ category: news
 summary: "Dr. Priya Nair and Dr. Amara Okafor expand weekly outpatient availability for families."
 image:
   base: /static/media_lib/zenith-care-banner-da1ea918
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Expanding Pediatrics & Neurology With Two New Specialists"
 ---
 

@@ -8,7 +8,7 @@ event_date: "2026-11-18"
 summary: "Join Dr. Elena Vance and our cardiac rehab team on November 18 for a free public information session."
 image:
   base: /static/media_lib/news-heart-seminar-1958571f
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Community Evening: Everyday Heart Health & Prevention"
 ---
 

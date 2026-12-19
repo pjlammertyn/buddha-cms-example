@@ -7,7 +7,7 @@ category: news
 summary: "Integrated intra-operative 3D imaging reduces recovery times for vascular and orthopedic procedures."
 image:
   base: /static/media_lib/news-surgical-suite-e0272c76
-  widths: [64, 200, 768, 1000, 1920]
+  widths: [64, 200, 400, 768, 1000, 1920]
   alt: "New Hybrid Surgical Suite Opens at Zenith Medical Center"
 ---
 

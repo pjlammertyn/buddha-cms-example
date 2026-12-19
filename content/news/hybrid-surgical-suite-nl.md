@@ -7,7 +7,7 @@ category: news
 summary: "Geïntegreerde 3D-beeldvorming tijdens ingrepen zorgt voor korter herstel bij vaat- en orthopedische chirurgie."
 image:
   base: /static/media_lib/news-surgical-suite-e0272c76
-  widths: [64, 200, 768, 1000, 1920]
+  widths: [64, 200, 400, 768, 1000, 1920]
   alt: "Nieuwe hybride operatiezaal geopend in Zenith Medisch Centrum"
 ---
 

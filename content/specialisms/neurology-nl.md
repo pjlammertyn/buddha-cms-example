@@ -6,7 +6,7 @@ category: Internal & Cardiovascular
 summary: Diagnostiek en zorg bij beroerte, migraine, epilepsie en bewegingsstoornissen.
 hero_image:
   base: /static/media_lib/dept-neurology-4600ec96
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Neurologie"
 ---
 

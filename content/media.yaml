@@ -3,6 +3,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Cardiology Department
@@ -15,6 +16,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -28,6 +30,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Medical Imaging Suite
@@ -40,6 +43,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Neurology Diagnostics
@@ -52,6 +56,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
   title: Orthopedics and Rehabilitation
   alt: Physical therapy and orthopedic rehabilitation room
@@ -63,6 +68,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Pediatrics Department
@@ -75,6 +81,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -88,6 +95,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -101,6 +109,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -114,6 +123,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Dr. Marcus Sterling
@@ -126,6 +136,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -139,6 +150,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Dr. Priya Nair
@@ -151,6 +163,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -164,6 +177,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -221,6 +235,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Community Health Evening
@@ -233,6 +248,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -246,6 +262,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -259,6 +276,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
     - 1920
@@ -307,6 +325,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Compassionate Hospital Care
@@ -319,6 +338,7 @@
   widths:
     - 64
     - 200
+    - 400
     - 768
     - 1000
   title: Zenith Medical Center Main Campus

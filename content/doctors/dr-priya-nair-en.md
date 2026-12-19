@@ -8,7 +8,7 @@ specialisms:
   - pediatrics
 photo:
   base: /static/media_lib/doctor-priya-nair-9b8443d9
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Dr. Priya Nair"
 ---
 

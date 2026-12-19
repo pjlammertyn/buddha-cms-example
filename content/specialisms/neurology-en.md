@@ -6,7 +6,7 @@ category: Internal & Cardiovascular
 summary: Diagnostics and long-term care for stroke, migraine, epilepsy, and movement disorders.
 hero_image:
   base: /static/media_lib/dept-neurology-4600ec96
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Neurology"
 ---
 

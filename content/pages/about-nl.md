@@ -5,7 +5,7 @@ title: "Over Zenith Medisch Centrum"
 summary: "Medische leiding, kwaliteitsaccreditatie en jaarverslag."
 hero_image:
   base: /static/media_lib/zenith-hospital-hero-3f6e75c6
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Over Zenith Medisch Centrum"
 ---
 

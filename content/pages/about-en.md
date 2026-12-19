@@ -5,7 +5,7 @@ title: "About Zenith Medical Center"
 summary: "Hospital leadership, accreditation standards, and annual quality reporting."
 hero_image:
   base: /static/media_lib/zenith-hospital-hero-3f6e75c6
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "About Zenith Medical Center"
 ---
 
