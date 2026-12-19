@@ -8,7 +8,7 @@ event_date: "2026-10-25"
 summary: "Explore our Medical Imaging suite, Emergency bay tours, and hands-on CPR workshops."
 image:
   base: /static/media_lib/news-open-day-d3206e6b
-  widths: [64, 768, 1000, 1920]
+  widths: [64, 200, 768, 1000, 1920]
   alt: "Behind the Scenes: Annual Hospital Open Campus Day"
 ---
 
