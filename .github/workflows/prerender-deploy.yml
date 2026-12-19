@@ -228,7 +228,7 @@ jobs:
 
   step3_upload_media:
     needs: [detect_changes, step2_prerender_html_and_forms]
-    if: github.event_name != 'schedule' && env.MEDIA_STORAGE_DRAFT == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (needs.step2_prerender_html_and_forms.result == 'success' || needs.step2_prerender_html_and_forms.result == 'skipped') && (vars.MEDIA_STORAGE_DRAFT || 'git') == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -252,7 +252,7 @@ jobs:
 
   step5_prerender_rag:
     needs: [detect_changes, step4_prerender_pagefind]
-    if: always() && github.event_name != 'schedule' && env.AI_BOT_ENABLED_LIVE == 'true' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && vars.AI_BOT_ENABLED_LIVE != 'false' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
