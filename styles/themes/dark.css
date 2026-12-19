@@ -1,4 +1,8 @@
-@import "./light.css";
+/* Dark Theme Overrides — Zenith Medical Center (Buddha-CMS)
+   Editable directly from Admin Studio (/admin/css/).
+   Layered automatically on top of light.css when the visitor's browser or OS
+   prefers dark mode (prefers-color-scheme: dark). Shared layout lives in light.css
+   so only dark palette tokens and contrast overrides belong here. */
 
 :root {
   --bg: #0e1413;
@@ -22,4 +26,27 @@
   --radius: 0.75rem;
   --radius-lg: 1.125rem;
   color-scheme: dark;
+}
+
+.site-header {
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
+}
+
+.btn-primary,
+.nav-cta-btn,
+.nav-cta-btn:hover,
+.nav-cta-btn:focus-visible,
+.demo-notice-pill,
+.chatbot-fab,
+.lang-link.active,
+.section-search-link:hover,
+.tag-list a:hover,
+.font-size-btn.active,
+.font-size-btn:hover,
+.skip-link:focus-visible {
+  color: #07221f !important;
+}
+
+.footer-accreditation-logo {
+  background: #f0f2ef;
 }
