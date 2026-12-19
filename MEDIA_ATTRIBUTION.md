@@ -2,7 +2,7 @@
 
 All photographs in `media_lib/` are free-to-use images sourced from Openverse / Wikimedia Commons under permissive open licenses (CC0, Public Domain, CC-BY, or CC-BY-SA). SVGs and sample PDFs are MIT-licensed.
 
-- **Zenith Medical Center Main Campus** (`/static/media_lib/zenith-hospital-hero-3f6e75c6`): Openverse / Wikimedia Commons (permissive open license)
+- **Zenith Medical Center Main Campus** (`/static/media_lib/zenith-hospital-hero-3f6e75c6`): Abasaa — License: Public domain ([source](https://commons.wikimedia.org/wiki/File:Kitasato_University_Hospital.JPG))
 - **Compassionate Hospital Care** (`/static/media_lib/zenith-care-banner-da1ea918`): Openverse / Wikimedia Commons (permissive open license)
 - **Cardiology Department** (`/static/media_lib/dept-cardiology-7917036a`): Openverse / Wikimedia Commons (permissive open license)
 - **Orthopedics and Rehabilitation** (`/static/media_lib/dept-orthopedics-0624e9d1`): Openverse / Wikimedia Commons (permissive open license)

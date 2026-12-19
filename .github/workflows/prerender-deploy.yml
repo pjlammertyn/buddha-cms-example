@@ -210,7 +210,7 @@ jobs:
           IS_FULL: ${{ needs.detect_changes.outputs.full }}
           CHANGED_ARGS: ${{ needs.detect_changes.outputs.changed_args }}
           SITE_URL: ${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}
-          AI_BOT_ENABLED: ${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}
+          AI_BOT_ENABLED: ${{ vars.AI_BOT_ENABLED_LIVE == 'true' }}
           RAG_EMBED_API_URL: ${{ vars.RAG_EMBED_API_URL }}
           RAG_EMBED_MODEL: ${{ vars.RAG_EMBED_MODEL || 'bge-m3' }}
           RAG_EMBED_API_KEY: ${{ secrets.RAG_EMBED_API_KEY }}
