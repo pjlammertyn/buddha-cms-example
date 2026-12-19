@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 env:
   PRERENDER_IMAGE: ${{ vars.BUDDHA_CMS_PRERENDER_IMAGE || 'ghcr.io/pjlammertyn/buddha-cms/prerender:latest' }}
@@ -35,7 +36,14 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == 'draft')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Pull Buddha-CMS prerender container
         run: docker pull "$PRERENDER_IMAGE"
@@ -43,7 +51,7 @@ jobs:
       - name: Build frontend assets (built-in + ./widgets)
         run: |
           mkdir -p .out-frontend
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/out" \
             --entrypoint /app/build-frontend.sh \
@@ -52,15 +60,15 @@ jobs:
       - name: Prerender HTML, Pagefind, and RAG index
         run: |
           mkdir -p dist
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
+            -e AI_BOT_ENABLED="${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}" \
             "$PRERENDER_IMAGE" \
             -task=all -site /app/site -frontend /app/frontend/dist -out /app/dist \
-            -site-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
-            -pagefind -rag \
-            -ai-bot=${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}
+            -base-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
+            -pagefind -rag
 
   # ===========================================================================
   # Ordered 5-Step Production Static Deploy (pushes to live / manual dispatch)
@@ -77,7 +85,7 @@ jobs:
       search: ${{ steps.changes.outputs.search }}
       changed_args: ${{ steps.changes.outputs.changed_args }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 2
 
@@ -128,12 +136,19 @@ jobs:
     if: github.event_name != 'schedule' && (needs.detect_changes.outputs.frontend == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Build frontend bundle inside prerender container
         run: |
           mkdir -p .out-frontend
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/out" \
             --entrypoint /app/build-frontend.sh \
@@ -168,7 +183,7 @@ jobs:
             --cache-control "public, max-age=31536000, immutable" \
             ${{ vars.S3_ENDPOINT_URL && format('--endpoint-url {0}', vars.S3_ENDPOINT_URL) || '' }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: .out-frontend
@@ -178,10 +193,17 @@ jobs:
     if: always() && github.event_name != 'schedule' && (needs.step1_build_and_upload_frontend.result == 'success' || needs.step1_build_and_upload_frontend.result == 'skipped') && (needs.detect_changes.outputs.html == 'true' || needs.detect_changes.outputs.forms == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Restore previous dist cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist
           key: live-dist-${{ github.sha }}
@@ -189,7 +211,7 @@ jobs:
             live-dist-
 
       - name: Obtain frontend bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         continue-on-error: true
         with:
           name: frontend-dist
@@ -199,7 +221,7 @@ jobs:
         run: |
           if [ ! -f .out-frontend/.vite/manifest.json ]; then
             mkdir -p .out-frontend
-            docker run --rm -v "$PWD:/app/site:ro" -v "$PWD/.out-frontend:/out" --entrypoint /app/build-frontend.sh "$PRERENDER_IMAGE" /out
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app/site:ro" -v "$PWD/.out-frontend:/out" --entrypoint /app/build-frontend.sh "$PRERENDER_IMAGE" /out
           fi
 
       - name: Run incremental HTML prerender inside container
@@ -209,17 +231,17 @@ jobs:
           if [ "${{ needs.detect_changes.outputs.full }}" != "true" ] && [ -n "${{ needs.detect_changes.outputs.changed_args }}" ] && [ -f dist/sitemap.xml ]; then
             CHANGED_FLAG="-changed=${{ needs.detect_changes.outputs.changed_args }}"
           fi
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
+            -e AI_BOT_ENABLED="${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}" \
             "$PRERENDER_IMAGE" \
             -task=html -site /app/site -frontend /app/frontend/dist -out /app/dist \
-            -site-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
-            -ai-bot=${{ vars.AI_BOT_ENABLED_LIVE != 'false' }} \
+            -base-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
             $CHANGED_FLAG
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: live-dist-html
           path: |
@@ -228,10 +250,10 @@ jobs:
 
   step3_upload_media:
     needs: [detect_changes, step2_prerender_html_and_forms]
-    if: github.event_name != 'schedule' && env.MEDIA_STORAGE_DRAFT == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && (needs.step2_prerender_html_and_forms.result == 'success' || needs.step2_prerender_html_and_forms.result == 'skipped') && (vars.MEDIA_STORAGE_DRAFT || 'git') == 'git' && (needs.detect_changes.outputs.media == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Note media upload configuration
         run: echo "Configure SFTP/S3 sync of ./media_lib to static/media_lib here (matches README.md Step 3)."
 
@@ -240,11 +262,19 @@ jobs:
     if: always() && github.event_name != 'schedule' && (needs.step3_upload_media.result == 'success' || needs.step3_upload_media.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
       - name: Run Pagefind indexer inside container
         run: |
           mkdir -p dist
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/dist:/app/dist" \
             "$PRERENDER_IMAGE" \
@@ -252,11 +282,19 @@ jobs:
 
   step5_prerender_rag:
     needs: [detect_changes, step4_prerender_pagefind]
-    if: always() && github.event_name != 'schedule' && env.AI_BOT_ENABLED_LIVE == 'true' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
+    if: always() && github.event_name != 'schedule' && vars.AI_BOT_ENABLED_LIVE != 'false' && (needs.step4_prerender_pagefind.result == 'success' || needs.step4_prerender_pagefind.result == 'skipped') && (needs.detect_changes.outputs.search == 'true' || needs.detect_changes.outputs.full == 'true')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/cache@v5
         with:
           path: .cache/rag
           key: rag-embed-cache-${{ github.sha }}
@@ -265,7 +303,7 @@ jobs:
       - name: Run RAG index builder inside container
         run: |
           mkdir -p dist .cache/rag
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/dist:/app/dist" \
             -v "$PWD/.cache/rag:/app/.cache/rag" \
@@ -281,9 +319,17 @@ jobs:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
       - name: Restore dist cache and prune stale hashed assets
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist
           key: live-prune-${{ github.run_id }}
@@ -291,7 +337,7 @@ jobs:
             live-dist-
       - run: |
           if [ -d dist/static/assets ]; then
-            docker run --rm \
+            docker run --rm --user "$(id -u):$(id -g)" \
               -v "$PWD:/app/site:ro" \
               -v "$PWD/dist:/app/dist" \
               "$PRERENDER_IMAGE" \
