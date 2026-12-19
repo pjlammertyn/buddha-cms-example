@@ -51,7 +51,7 @@ jobs:
       - name: Build frontend assets (built-in + ./widgets)
         run: |
           mkdir -p .out-frontend
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/out" \
             --entrypoint /app/build-frontend.sh \
@@ -60,7 +60,7 @@ jobs:
       - name: Prerender HTML, Pagefind, and RAG index
         run: |
           mkdir -p dist
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
@@ -148,7 +148,7 @@ jobs:
       - name: Build frontend bundle inside prerender container
         run: |
           mkdir -p .out-frontend
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/out" \
             --entrypoint /app/build-frontend.sh \
@@ -221,7 +221,7 @@ jobs:
         run: |
           if [ ! -f .out-frontend/.vite/manifest.json ]; then
             mkdir -p .out-frontend
-            docker run --rm -v "$PWD:/app/site:ro" -v "$PWD/.out-frontend:/out" --entrypoint /app/build-frontend.sh "$PRERENDER_IMAGE" /out
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app/site:ro" -v "$PWD/.out-frontend:/out" --entrypoint /app/build-frontend.sh "$PRERENDER_IMAGE" /out
           fi
 
       - name: Run incremental HTML prerender inside container
@@ -231,7 +231,7 @@ jobs:
           if [ "${{ needs.detect_changes.outputs.full }}" != "true" ] && [ -n "${{ needs.detect_changes.outputs.changed_args }}" ] && [ -f dist/sitemap.xml ]; then
             CHANGED_FLAG="-changed=${{ needs.detect_changes.outputs.changed_args }}"
           fi
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
@@ -274,7 +274,7 @@ jobs:
       - name: Run Pagefind indexer inside container
         run: |
           mkdir -p dist
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/dist:/app/dist" \
             "$PRERENDER_IMAGE" \
@@ -303,7 +303,7 @@ jobs:
       - name: Run RAG index builder inside container
         run: |
           mkdir -p dist .cache/rag
-          docker run --rm \
+          docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/app/site:ro" \
             -v "$PWD/dist:/app/dist" \
             -v "$PWD/.cache/rag:/app/.cache/rag" \
@@ -337,7 +337,7 @@ jobs:
             live-dist-
       - run: |
           if [ -d dist/static/assets ]; then
-            docker run --rm \
+            docker run --rm --user "$(id -u):$(id -g)" \
               -v "$PWD:/app/site:ro" \
               -v "$PWD/dist:/app/dist" \
               "$PRERENDER_IMAGE" \
