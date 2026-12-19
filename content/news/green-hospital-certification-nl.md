@@ -7,7 +7,7 @@ category: press
 summary: "Nieuwe zonnepanelen en warmteterugwinning verlagen onze CO2-uitstoot met een derde."
 image:
   base: /static/media_lib/news-sustainability-12516ba3
-  widths: [64, 200, 768, 1000, 1920]
+  widths: [64, 200, 400, 768, 1000, 1920]
   alt: "Zenith haalt 42% zonne-energie op de hoofdcampus"
 ---
 

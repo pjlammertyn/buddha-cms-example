@@ -8,7 +8,7 @@ event_date: "2026-11-18"
 summary: "Kom op 18 november naar de gratis infosessie met dr. Elena Vance en ons hartrevalidatieteam."
 image:
   base: /static/media_lib/news-heart-seminar-1958571f
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Infoavond: Sterk hart & preventie in het dagelijks leven"
 ---
 

@@ -7,7 +7,7 @@ category: press
 summary: "Patiënten berekenen voortaan eenvoudig online een transparante raming voor geplande ingrepen."
 image:
   base: /static/media_lib/dept-imaging-1ec562e9
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Vernieuwde digitale kostensimulator en snellere patiëntinformatie"
 ---
 

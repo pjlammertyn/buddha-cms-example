@@ -9,7 +9,7 @@ specialisms:
   - emergency-medicine
 photo:
   base: /static/media_lib/doctor-thomas-devries-07fff474
-  widths: [64, 200, 768, 1000, 1920]
+  widths: [64, 200, 400, 768, 1000, 1920]
   alt: "Dr. Thomas De Vries"
 ---
 

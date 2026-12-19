@@ -6,7 +6,7 @@ category: Internal & Cardiovascular
 summary: Preventive screening, echocardiography, and comprehensive heart rhythm care.
 hero_image:
   base: /static/media_lib/dept-cardiology-7917036a
-  widths: [64, 200, 768, 1000]
+  widths: [64, 200, 400, 768, 1000]
   alt: "Cardiology"
 ---
 
