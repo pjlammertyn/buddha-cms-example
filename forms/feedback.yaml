@@ -1,0 +1,53 @@
+id: feedback
+title: Patient Feedback & Incident Report
+description: Share a compliment for our care teams, offer a suggestion, or report a patient safety incident.
+submit_label: Submit Feedback
+success_message: Thank you! Your feedback has been securely recorded.
+require_captcha: true
+fields:
+  - name: feedback_type
+    label: Type of feedback
+    type: radio
+    required: true
+    options:
+      - value: compliment
+        label: Compliment
+      - value: incident
+        label: Patient safety incident
+      - value: suggestion
+        label: Suggestion
+  - name: anonymous
+    label: Submit anonymously
+    type: checkbox
+    required: false
+  - name: name
+    label: Your Name (optional)
+    type: text
+    required: false
+    max_length: 120
+  - name: email
+    label: Email Address (optional)
+    type: email
+    required: false
+    max_length: 254
+  - name: department
+    label: Department or Unit
+    type: text
+    required: false
+    placeholder: e.g. Cardiology, Pediatrics, Emergency...
+    max_length: 160
+  - name: staff_member
+    label: Staff Member or Doctor (optional)
+    type: text
+    required: false
+    max_length: 120
+  - name: incident_date
+    label: Date (optional)
+    type: date
+    required: false
+  - name: message
+    label: Details
+    type: textarea
+    required: true
+    placeholder: Describe your compliment, suggestion, or incident...
+    max_length: 4000

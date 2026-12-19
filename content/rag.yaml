@@ -1,0 +1,57 @@
+# Declarative RAG search configuration and AI Bot persona for Zenith Medical Center.
+bot:
+  site_name: Zenith Medical Center
+  contact_phone: "+1 555 0100"
+  contact_url: /contact/
+  emergency_number: "112 / 911"
+  allowed_phones:
+    - "+1 555 0100"
+    - "+1 555 0199"
+    - "+32 2 555 01 00"
+
+stopwords:
+  - hospital
+  - ziekenhuis
+  - zenith
+  - medical
+  - center
+  - centrum
+  - where
+  - when
+  - what
+  - which
+  - please
+  - hello
+  - waar
+  - wanneer
+  - welke
+  - welk
+  - werken
+  - werkt
+  - graag
+  - even
+  - aub
+  - hallo
+  - beste
+  - vraag
+  - info
+  - informatie
+
+synonyms:
+  - [doctor, doctors, physician, physicians, specialist, specialists, arts, artsen, dokter, dokters]
+  - [department, departments, specialism, specialisms, clinic, service, specialisme, specialismen, dienst, afdeling]
+  - [parking, park, car, directions, transit, bus, parkeren, bereikbaarheid, adres, route]
+  - [visiting, visit, visitor, visitors, hours, bezoek, bezoekuren, bezoektijden, bezoeker]
+  - [emergency, urgent, er, spoed, spoedgevallen, urgentie]
+  - [appointment, consultation, book, afspraak, afspraken, raadpleging, consultatie]
+  - [cost, price, bill, estimate, simulator, factuur, kosten, kostprijs, tarief]
+  - [contact, phone, telephone, email, reception, telefoon, bellen, onthaal, receptie]
+  - [feedback, complaint, compliment, survey, klacht, klachten, melding]
+  - [quality, report, board, management, bestuur, directie, kwaliteit, jaarverslag]
+
+type_boosts:
+  summary: 1.5
+  page: 1.25
+  specialism: 1.15
+  doctor: 1.1
+  news: 0.65

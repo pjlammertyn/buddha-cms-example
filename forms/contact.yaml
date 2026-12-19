@@ -1,0 +1,26 @@
+id: contact
+title: Contact Zenith Medical Center
+submit_label: Send Message
+success_message: Thank you! Your message has been sent to our patient desk.
+require_captcha: true
+fields:
+  - name: name
+    label: Full Name
+    type: text
+    required: true
+    max_length: 120
+  - name: email
+    label: Email Address
+    type: email
+    required: true
+    max_length: 254
+  - name: department
+    label: Department (optional)
+    type: text
+    required: false
+    max_length: 120
+  - name: message
+    label: Message
+    type: textarea
+    required: true
+    max_length: 4000

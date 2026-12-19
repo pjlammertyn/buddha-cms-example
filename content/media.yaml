@@ -1,0 +1,319 @@
+- base: /static/media_lib/dept-cardiology-7917036a
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Cardiology Department
+  alt: Cardiology diagnostic equipment and heart care
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: dept-cardiology
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/dept-emergency-ddc940e2
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Emergency Medicine
+  alt: Emergency department entrance and ambulance bay
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: dept-emergency
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/dept-imaging-1ec562e9
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Medical Imaging Suite
+  alt: Modern MRI and CT diagnostic imaging scanner
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: dept-imaging
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/dept-neurology-4600ec96
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Neurology Diagnostics
+  alt: Neurology imaging and brain scan review
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: dept-neurology
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/dept-orthopedics-0624e9d1
+  kind: image
+  widths:
+    - 64
+    - 768
+  title: Orthopedics and Rehabilitation
+  alt: Physical therapy and orthopedic rehabilitation room
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: dept-orthopedics
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/dept-pediatrics-cfed17a2
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Pediatrics Department
+  alt: Friendly pediatric care clinic
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: dept-pediatrics
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-amara-okafor-b90c8471
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Dr. Amara Okafor
+  alt: Portrait of Dr. Amara Okafor, Pediatric Specialist
+  credit: israel zeller ישראל זלר (CC BY 2.5) — https://commons.wikimedia.org/wiki/File:144477_kfar_neter_synagogue_and_clinic_PikiWiki_Israel.jpg
+  slug: doctor-amara-okafor
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-elena-vance-c434bfd3
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Dr. Elena Vance
+  alt: Portrait of Dr. Elena Vance, Cardiologist
+  credit: Bartolomeo Passarotti (Public domain) — https://commons.wikimedia.org/wiki/File:Bartolomeo_Passerotti_-_Portrait_of_the_Physician_Carlo_Fontana_-_1914-CH_-_Museum_of_Fine_Arts_Ghent_(MSK).jpg
+  slug: doctor-elena-vance
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-lukas-lindqvist-7db54c8d
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Dr. Lukas Lindqvist
+  alt: Portrait of Dr. Lukas Lindqvist, Radiologist
+  credit: Wikimedia Commons Contributor (CC BY 2.0) — https://commons.wikimedia.org/wiki/File:A_physician_examines_a_patient%27s_tongue_Wellcome_V0011741.jpg
+  slug: doctor-lukas-lindqvist
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-marcus-sterling-8060c3df
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Dr. Marcus Sterling
+  alt: Portrait of Dr. Marcus Sterling, Orthopedic Surgeon
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: doctor-marcus-sterling
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-noor-vermeulen-fd9720f7
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Dr. Noor Vermeulen
+  alt: Portrait of Dr. Noor Vermeulen, Neurologist
+  credit: Wikimedia Commons Contributor (CC BY 4.0) — https://commons.wikimedia.org/wiki/File:A_physician_taking_the_pulse_of_a_female_patient_who_is_touc_Wellcome_V0016032.jpg
+  slug: doctor-noor-vermeulen
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-priya-nair-9b8443d9
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Dr. Priya Nair
+  alt: Portrait of Dr. Priya Nair, Pediatrician
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: doctor-priya-nair
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-sofia-morales-532fd58d
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Dr. Sofia Morales
+  alt: Portrait of Dr. Sofia Morales, Emergency Physician
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: doctor-sofia-morales
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/doctor-thomas-devries-07fff474
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Dr. Thomas De Vries
+  alt: Portrait of Dr. Thomas De Vries, Cardiologist
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: doctor-thomas-devries
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/icon-appointment-9d7aa1f5
+  url: /static/media_lib/icon-appointment-9d7aa1f5/icon-appointment.svg
+  kind: image
+  filename: icon-appointment.svg
+  mime_type: image/svg+xml
+  size: 280
+  title: Appointment Icon
+  alt: Book an appointment
+  credit: Buddha-CMS Example (MIT)
+  slug: icon-appointment
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/icon-cost-d9097bf4
+  url: /static/media_lib/icon-cost-d9097bf4/icon-cost.svg
+  kind: image
+  filename: icon-cost.svg
+  mime_type: image/svg+xml
+  size: 333
+  title: Cost Estimator Icon
+  alt: Estimate your care cost
+  credit: Buddha-CMS Example (MIT)
+  slug: icon-cost
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/icon-directions-68075c19
+  url: /static/media_lib/icon-directions-68075c19/icon-directions.svg
+  kind: image
+  filename: icon-directions.svg
+  mime_type: image/svg+xml
+  size: 284
+  title: Directions & Parking Icon
+  alt: Directions and parking
+  credit: Buddha-CMS Example (MIT)
+  slug: icon-directions
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/icon-feedback-fe400369
+  url: /static/media_lib/icon-feedback-fe400369/icon-feedback.svg
+  kind: image
+  filename: icon-feedback.svg
+  mime_type: image/svg+xml
+  size: 307
+  title: Patient Feedback Icon
+  alt: Share patient feedback
+  credit: Buddha-CMS Example (MIT)
+  slug: icon-feedback
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/news-heart-seminar-1958571f
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Community Health Evening
+  alt: Community health seminar auditorium
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: news-heart-seminar
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/news-open-day-d3206e6b
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Hospital Atrium & Welcome Hall
+  alt: Bright modern hospital lobby and atrium
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: news-open-day
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/news-surgical-suite-e0272c76
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Hybrid Surgical Suite
+  alt: Modern hybrid surgical operating suite at Zenith Medical Center
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: news-surgical-suite
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/news-sustainability-12516ba3
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+    - 1920
+  title: Sustainable Green Campus
+  alt: Green architecture and daylight courtyard at Zenith Medical Center
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: news-sustainability
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/patient-welcome-guide-ee3faf2b
+  url: /static/media_lib/patient-welcome-guide-ee3faf2b/patient-welcome-guide.pdf
+  kind: file
+  filename: patient-welcome-guide.pdf
+  mime_type: application/pdf
+  size: 1396
+  title: Zenith Medical Center - Patient Welcome Guide
+  description: Practical guide for inpatient and outpatient visits, visiting hours, and parking.
+  alt: Zenith Medical Center - Patient Welcome Guide
+  credit: Zenith Medical Center Demo (MIT)
+  slug: patient-welcome-guide
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/quality-annual-report-2026-7f000975
+  url: /static/media_lib/quality-annual-report-2026-7f000975/quality-annual-report-2026.pdf
+  kind: file
+  filename: quality-annual-report-2026.pdf
+  mime_type: application/pdf
+  size: 1242
+  title: Zenith Medical Center - Annual Quality Report 2026
+  description: Highlights of patient safety metrics, clinical innovation, and sustainability goals.
+  alt: Zenith Medical Center - Annual Quality Report 2026
+  credit: Zenith Medical Center Demo (MIT)
+  slug: quality-annual-report-2026
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/zenith-accreditation-3b96b7e8
+  url: /static/media_lib/zenith-accreditation-3b96b7e8/zenith-accreditation.svg
+  kind: image
+  filename: zenith-accreditation.svg
+  mime_type: image/svg+xml
+  size: 730
+  title: Zenith Quality Accredited Badge
+  alt: Certified Patient Safety & Quality Care
+  credit: Buddha-CMS Example (MIT)
+  slug: zenith-accreditation
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/zenith-care-banner-da1ea918
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Compassionate Hospital Care
+  alt: Healthcare professionals providing attentive patient care
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: zenith-care-banner
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/zenith-hospital-hero-3f6e75c6
+  kind: image
+  widths:
+    - 64
+    - 768
+    - 1000
+  title: Zenith Medical Center Main Campus
+  alt: Modern exterior of Zenith Medical Center in Riverton
+  credit: Openverse / Wikimedia Commons (permissive license)
+  slug: zenith-hospital-hero
+  created_at: "2026-10-01T09:00:00Z"
+- base: /static/media_lib/zenith-logo-fca4c1e3
+  url: /static/media_lib/zenith-logo-fca4c1e3/zenith-logo.svg
+  kind: image
+  filename: zenith-logo.svg
+  mime_type: image/svg+xml
+  size: 625
+  title: Zenith Medical Center Logo
+  alt: Zenith Medical Center
+  credit: Buddha-CMS Example (MIT)
+  slug: zenith-logo
+  created_at: "2026-10-01T09:00:00Z"

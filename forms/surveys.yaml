@@ -1,0 +1,41 @@
+id: surveys
+title: Patient Satisfaction Survey
+description: Help us continuously improve our care quality and patient experience.
+submit_label: Submit Survey
+success_message: Thank you for your feedback! Your survey response has been recorded.
+require_captcha: true
+fields:
+  - name: rating
+    label: Overall Rating (1 = Very Dissatisfied, 5 = Very Satisfied)
+    type: radio
+    required: true
+    options:
+      - value: "1"
+        label: "1 — Very Dissatisfied"
+      - value: "2"
+        label: "2 — Dissatisfied"
+      - value: "3"
+        label: "3 — Neutral"
+      - value: "4"
+        label: "4 — Satisfied"
+      - value: "5"
+        label: "5 — Very Satisfied"
+  - name: department
+    label: Department or Unit
+    type: text
+    required: false
+    max_length: 160
+  - name: recommend
+    label: I would recommend Zenith Medical Center to others
+    type: checkbox
+    required: false
+  - name: comments
+    label: Comments or Suggestions
+    type: textarea
+    required: false
+    max_length: 4000
+  - name: email
+    label: Email Address (optional)
+    type: email
+    required: false
+    max_length: 254
