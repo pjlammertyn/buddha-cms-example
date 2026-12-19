@@ -6,7 +6,7 @@ category: Surgical & Acute Care
 summary: 24/7 acute opvang, triage en dringende medische hulpverlening.
 hero_image:
   base: /static/media_lib/dept-emergency-ddc940e2
-  widths: [64, 768, 1000, 1920]
+  widths: [64, 200, 768, 1000, 1920]
   alt: "Spoedgevallen"
 ---
 

@@ -5,7 +5,7 @@ title: "Over Zenith Medisch Centrum"
 summary: "Medische leiding, kwaliteitsaccreditatie en jaarverslag."
 hero_image:
   base: /static/media_lib/zenith-hospital-hero-3f6e75c6
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "Over Zenith Medisch Centrum"
 ---
 
@@ -19,7 +19,9 @@ role: "Hoofdarts & Diensthoofd Cardiologie"
 priority: "high"
 url: "/nl/dokters/dr-elena-vance/"
 image:
-  url: "/static/media_lib/doctor-elena-vance-c434bfd3/1920w.webp"
+  url: "/static/media_lib/doctor-elena-vance-c434bfd3/200w.webp"
+  srcset: "/static/media_lib/doctor-elena-vance-c434bfd3/64w.webp 64w, /static/media_lib/doctor-elena-vance-c434bfd3/200w.webp 200w"
+  sizes: "88px"
   alt: "Portret van dr. Elena Vance"
 phone:
   number: "+1 555 0100"
@@ -32,7 +34,9 @@ name: "Dr. Noor Vermeulen"
 role: "Voorzitter Kwaliteit & Diensthoofd Neurologie"
 url: "/nl/dokters/dr-noor-vermeulen/"
 image:
-  url: "/static/media_lib/doctor-noor-vermeulen-fd9720f7/1920w.webp"
+  url: "/static/media_lib/doctor-noor-vermeulen-fd9720f7/200w.webp"
+  srcset: "/static/media_lib/doctor-noor-vermeulen-fd9720f7/64w.webp 64w, /static/media_lib/doctor-noor-vermeulen-fd9720f7/200w.webp 200w"
+  sizes: "88px"
   alt: "Portret van dr. Noor Vermeulen"
 phone:
   number: "+1 555 0100"

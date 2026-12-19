@@ -9,7 +9,7 @@ specialisms:
   - neurology
 photo:
   base: /static/media_lib/doctor-amara-okafor-b90c8471
-  widths: [64, 768, 1000, 1920]
+  widths: [64, 200, 768, 1000, 1920]
   alt: "Dr. Amara Okafor"
 ---
 

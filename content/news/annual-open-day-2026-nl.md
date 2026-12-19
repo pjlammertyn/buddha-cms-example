@@ -8,7 +8,7 @@ event_date: "2026-10-25"
 summary: "Bezoek onze dienst Medische beeldvorming, volg een workshop reanimatie en maak kennis met onze teams."
 image:
   base: /static/media_lib/news-open-day-d3206e6b
-  widths: [64, 768, 1000, 1920]
+  widths: [64, 200, 768, 1000, 1920]
   alt: "Opendeurdag 2026: Kijk mee achter de schermen"
 ---
 

@@ -6,7 +6,7 @@ category: Family & Pediatrics
 summary: Family-centered outpatient clinics and inpatient care for infants, children, and teens.
 hero_image:
   base: /static/media_lib/dept-pediatrics-cfed17a2
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "Pediatrics"
 ---
 

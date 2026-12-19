@@ -6,7 +6,7 @@ category: Family & Pediatrics
 summary: Kindvriendelijke raadplegingen en zorg voor baby's, kinderen en jongeren.
 hero_image:
   base: /static/media_lib/dept-pediatrics-cfed17a2
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "Pediatrie"
 ---
 

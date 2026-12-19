@@ -5,7 +5,7 @@ title: "About Zenith Medical Center"
 summary: "Hospital leadership, accreditation standards, and annual quality reporting."
 hero_image:
   base: /static/media_lib/zenith-hospital-hero-3f6e75c6
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "About Zenith Medical Center"
 ---
 
@@ -19,7 +19,9 @@ role: "Chief Medical Officer & Head of Cardiology"
 priority: "high"
 url: "/doctors/dr-elena-vance/"
 image:
-  url: "/static/media_lib/doctor-elena-vance-c434bfd3/1920w.webp"
+  url: "/static/media_lib/doctor-elena-vance-c434bfd3/200w.webp"
+  srcset: "/static/media_lib/doctor-elena-vance-c434bfd3/64w.webp 64w, /static/media_lib/doctor-elena-vance-c434bfd3/200w.webp 200w"
+  sizes: "88px"
   alt: "Portrait of Dr. Elena Vance"
 phone:
   number: "+1 555 0100"
@@ -32,7 +34,9 @@ name: "Dr. Noor Vermeulen"
 role: "Chair of Clinical Quality & Head of Neurology"
 url: "/doctors/dr-noor-vermeulen/"
 image:
-  url: "/static/media_lib/doctor-noor-vermeulen-fd9720f7/1920w.webp"
+  url: "/static/media_lib/doctor-noor-vermeulen-fd9720f7/200w.webp"
+  srcset: "/static/media_lib/doctor-noor-vermeulen-fd9720f7/64w.webp 64w, /static/media_lib/doctor-noor-vermeulen-fd9720f7/200w.webp 200w"
+  sizes: "88px"
   alt: "Portrait of Dr. Noor Vermeulen"
 phone:
   number: "+1 555 0100"

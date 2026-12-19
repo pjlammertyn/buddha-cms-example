@@ -27,6 +27,8 @@ all_url: "/news/"
 
 :::component:feature_banner
 image: "/static/media_lib/zenith-care-banner-da1ea918/1000w.webp"
+srcset: "/static/media_lib/zenith-care-banner-da1ea918/200w.webp 200w, /static/media_lib/zenith-care-banner-da1ea918/768w.webp 768w, /static/media_lib/zenith-care-banner-da1ea918/1000w.webp 1000w"
+sizes: "(max-width: 860px) 100vw, 520px"
 alt: "Patient care at Zenith Medical Center"
 heading: "About Zenith Medical Center"
 body: |

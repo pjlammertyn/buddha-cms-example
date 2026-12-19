@@ -8,7 +8,7 @@ specialisms:
   - orthopedics
 photo:
   base: /static/media_lib/doctor-marcus-sterling-8060c3df
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "Dr. Marcus Sterling"
 ---
 

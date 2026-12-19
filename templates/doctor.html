@@ -3,7 +3,7 @@
     {{$photo := .Current.Image "photo"}}
     {{if and $photo (gt (len $photo.Widths) 0)}}
     <div class="entity-media">
-      {{component "image" $photo "class" "doctor-photo" "alt_fallback" .Current.Title "priority" "high"}}
+      {{component "image" $photo "class" "doctor-photo" "alt_fallback" .Current.Title "priority" "high" "sizes" "(max-width: 860px) 100vw, 320px"}}
     </div>
     {{end}}
     <div class="entity-meta">

@@ -7,7 +7,7 @@ category: press
 summary: "New rooftop arrays and heat-recovery chillers cut annual campus carbon emissions by a third."
 image:
   base: /static/media_lib/news-sustainability-12516ba3
-  widths: [64, 768, 1000, 1920]
+  widths: [64, 200, 768, 1000, 1920]
   alt: "Zenith Reaches 42% Solar Electricity Across Campus"
 ---
 

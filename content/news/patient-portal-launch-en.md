@@ -7,7 +7,7 @@ category: press
 summary: "Patients can now look up transparent out-of-pocket procedure estimates directly online."
 image:
   base: /static/media_lib/dept-imaging-1ec562e9
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "Zero-JS Static Performance & Upgraded Digital Cost Estimator"
 ---
 

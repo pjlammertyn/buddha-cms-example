@@ -7,7 +7,7 @@ category: news
 summary: "Dr. Priya Nair en dr. Amara Okafor breiden het wekelijkse aanbod voor gezinnen en kinderen uit."
 image:
   base: /static/media_lib/zenith-care-banner-da1ea918
-  widths: [64, 768, 1000]
+  widths: [64, 200, 768, 1000]
   alt: "Uitbreiding Pediatrie & Neurologie met extra raadplegingsuren"
 ---
 

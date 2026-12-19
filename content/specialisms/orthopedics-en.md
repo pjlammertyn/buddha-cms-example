@@ -6,7 +6,7 @@ category: Surgical & Acute Care
 summary: Joint preservation, minimally invasive arthroscopy, sports injuries, and rehabilitation.
 hero_image:
   base: /static/media_lib/dept-orthopedics-0624e9d1
-  widths: [64, 768]
+  widths: [64, 200, 768]
   alt: "Orthopedics"
 ---
 

@@ -8,7 +8,7 @@ specialisms:
   - cardiology
 photo:
   base: /static/media_lib/doctor-elena-vance-c434bfd3
-  widths: [64, 768, 1000, 1920]
+  widths: [64, 200, 768, 1000, 1920]
   alt: "Dr. Elena Vance"
 ---
 
