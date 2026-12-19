@@ -14,7 +14,7 @@ All site files live at the root of this repository (for standalone hosting with 
 - `components/` — Site-specific HTML/YAML/CSS components (`hero`, `doctor-list`, `specialism-list`, `news-list`, `person`, `phone`, etc.)
 - `widgets/` — Site-specific interactive Light DOM Lit islands (`doctor-schedule`, `cost-simulator`)
 - `forms/` — Generic SQLite-backed YAML form definitions (`contact.yaml`, `feedback.yaml`, `surveys.yaml`)
-- `styles/` — Selectable themes (`themes/light.css`, `themes/dark.css`) and `custom.css`
+- `styles/` — Editable `themes/light.css` (shared layout + light palette) and `themes/dark.css` (applied automatically via browser/OS `prefers-color-scheme: dark`)
 - `media_lib/` — Responsive WebP images, SVG icons, and sample PDF brochures (see [MEDIA_ATTRIBUTION.md](MEDIA_ATTRIBUTION.md) for photo credits and licenses)
 
 > **Note:** Dynamic cost estimation endpoints (`/api/cost-estimates*`) used by `<cost-simulator>` live in the standalone `buddha-cms-example-api` companion service repository so the core CMS API remains strictly generic.
