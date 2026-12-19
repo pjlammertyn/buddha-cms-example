@@ -219,6 +219,7 @@ jobs:
           if [ -f target/sitemap.xml ]; then
             rsync -a \
               --exclude='.git' \
+              --exclude='.github' \
               --exclude='README.md' \
               --exclude='CNAME' \
               --exclude='.nojekyll' \
@@ -261,6 +262,7 @@ jobs:
         run: |
           rsync -a --delete \
             --exclude='.git' \
+            --exclude='.github' \
             --exclude='README.md' \
             --exclude='CNAME' \
             dist/ target/
