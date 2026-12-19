@@ -64,11 +64,11 @@ jobs:
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
+            -e AI_BOT_ENABLED="${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}" \
             "$PRERENDER_IMAGE" \
             -task=all -site /app/site -frontend /app/frontend/dist -out /app/dist \
-            -site-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
-            -pagefind -rag \
-            -ai-bot=${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}
+            -base-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
+            -pagefind -rag
 
   # ===========================================================================
   # Ordered 5-Step Production Static Deploy (pushes to live / manual dispatch)
@@ -235,10 +235,10 @@ jobs:
             -v "$PWD:/app/site:ro" \
             -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
             -v "$PWD/dist:/app/dist" \
+            -e AI_BOT_ENABLED="${{ vars.AI_BOT_ENABLED_LIVE != 'false' }}" \
             "$PRERENDER_IMAGE" \
             -task=html -site /app/site -frontend /app/frontend/dist -out /app/dist \
-            -site-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
-            -ai-bot=${{ vars.AI_BOT_ENABLED_LIVE != 'false' }} \
+            -base-url "${{ vars.SITE_URL_LIVE || 'https://www.zenithmedical.example' }}" \
             $CHANGED_FLAG
 
       - uses: actions/upload-artifact@v7
