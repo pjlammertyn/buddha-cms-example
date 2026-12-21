@@ -1,0 +1,1052 @@
+# S3 / SFTP deploy pipeline (coexists with prerender-deploy.yml for GitHub Pages).
+# Activates only when repository variable DEPLOY_TARGET is set to 'sftp' or 's3'.
+name: Incremental Prerender & Deploy (S3 / SFTP)
+
+on:
+  push:
+    branches:
+      - live
+  schedule:
+    # Weekly cleanup of unreferenced old hashed assets (Sunday 03:00 UTC)
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      full_rebuild:
+        description: "Force a clean full live rebuild (frontend + all HTML + forms + media_lib + Pagefind + RAG + full sync)"
+        type: boolean
+        default: false
+      prune_assets:
+        description: "Run stale hashed asset retention cleanup"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PRERENDER_IMAGE: ${{ vars.BUDDHA_CMS_PRERENDER_IMAGE || 'ghcr.io/pjlammertyn/buddha-cms/prerender:latest' }}
+  DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET || 'sftp' }}
+  LIVE_BRANCH: ${{ vars.LIVE_BRANCH || 'live' }}
+  DRAFT_BRANCH: ${{ vars.DRAFT_BRANCH || 'draft' }}
+  MEDIA_STORAGE_DRAFT: ${{ vars.MEDIA_STORAGE_DRAFT || 'git' }}
+  MEDIA_STORAGE_LIVE: ${{ vars.MEDIA_STORAGE_LIVE || 'sftp' }}
+  FORMS_S3_PREFIX: ${{ vars.FORMS_S3_PREFIX || 'forms' }}
+  AI_BOT_ENABLED_LIVE: ${{ vars.AI_BOT_ENABLED_LIVE || 'true' }}
+  RAG_EMBED_API_URL: ${{ vars.RAG_EMBED_API_URL || '' }}
+  RAG_EMBED_MODEL: ${{ vars.RAG_EMBED_MODEL || 'bge-m3' }}
+  RAG_EMBED_TIMEOUT_SEC: ${{ vars.RAG_EMBED_TIMEOUT_SEC || '120' }}
+  SITE_URL_LIVE: ${{ vars.SITE_URL_LIVE || '' }}
+  ASSET_RETENTION_DAYS: ${{ vars.ASSET_RETENTION_DAYS || '14' }}
+
+jobs:
+  # ===========================================================================
+  # STEP 1: Build Frontend (Vite + ./components + ./widgets) -> Upload immediately
+  # Runs only when custom TS components/widgets change; uploads hashed assets
+  # BEFORE HTML so newly prerendered HTML never 404s.
+  # ===========================================================================
+  frontend:
+    if: (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && github.event_name != 'schedule' && inputs.prune_assets != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check frontend changes
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_FULL_REBUILD: ${{ inputs.full_rebuild }}
+        run: |
+          FULL="false"
+          if [ "$INPUT_FULL_REBUILD" = "true" ] || ! git -c safe.directory="$PWD" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            FULL="true"
+          fi
+          SHOULD_DEPLOY="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FULL" = "true" ]; then
+            SHOULD_DEPLOY="true"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "$LIVE_BRANCH" ]; then
+            MSG=$(git -c safe.directory="$PWD" log -1 --pretty=%B)
+            if echo "$MSG" | grep -Eq "Merge branch 'draft'( into 'live')?|Merge pull request #.*draft|CMS Publish: (Draft -> Live|draft -> live)"; then
+              SHOULD_DEPLOY="true"
+            fi
+          fi
+          RUN="false"
+          if [ "$FULL" = "true" ]; then
+            RUN="true"
+          elif git -c safe.directory="$PWD" diff --name-only HEAD~1 HEAD | grep -Eq '^(components|widgets)/.*\.ts$'; then
+            RUN="true"
+          fi
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend bundle inside prerender container
+        if: steps.diff.outputs.run == 'true'
+        run: |
+          mkdir -p .out-frontend
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/app/site:ro" \
+            -v "$PWD/.out-frontend:/out" \
+            --entrypoint /app/build-frontend.sh \
+            "$PRERENDER_IMAGE" /out
+
+      - uses: actions/cache/save@v5
+        if: steps.diff.outputs.run == 'true'
+        with:
+          path: .out-frontend
+          key: live-frontend-dist-${{ github.sha }}
+
+      - name: Upload hashed frontend assets (S3/SFTP)
+        if: steps.diff.outputs.run == 'true' && steps.diff.outputs.deploy == 'true'
+        env:
+          FULL_REBUILD: ${{ steps.diff.outputs.full }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ "$DEPLOY_TARGET" = "s3" ]; then
+            ENDPOINT_ARG=""
+            [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+            # Upload hashed frontend assets WITHOUT --delete so cached/SWR HTML never 404s
+            aws s3 sync ./.out-frontend "s3://$S3_BUCKET/static" \
+              $ENDPOINT_ARG \
+              --cache-control "public, max-age=31536000, immutable"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+              printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+              chmod 600 ~/.ssh/known_hosts
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+              LFTP_SFTP_CONFIRM="no"
+            elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+              echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+              LFTP_SFTP_CONFIRM="yes"
+            else
+              echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+              exit 1
+            fi
+            if [ -n "$SFTP_SSH_KEY" ]; then
+              if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+                printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+              else
+                printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+                printf '\n' >> ~/.ssh/id_deploy
+              fi
+              chmod 600 ~/.ssh/id_deploy
+              if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+                echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+                exit 1
+              fi
+              SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+              OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+            else
+              SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+              export LFTP_PASSWORD="$SFTP_PASSWORD"
+              OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+            fi
+            FLAGS="--reverse --parallel=4 --verbose"
+            if [ "$FULL_REBUILD" != "true" ]; then
+              FLAGS="$FLAGS --only-newer --ignore-time"
+            fi
+            lftp -e "
+              set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+              set sftp:connect-program '$SSH_CMD';
+              set net:max-retries 3;
+              $OPEN_CMD;
+              mirror $FLAGS ./.out-frontend $SFTP_REMOTE_DIR/static;
+              bye
+            "
+          fi
+
+  # ===========================================================================
+  # STEP 2: Incremental HTML Prerender (-task=html) -> Upload immediately
+  # ===========================================================================
+  html:
+    needs: [frontend]
+    if: always() && !failure() && !cancelled() && (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && github.event_name != 'schedule' && inputs.prune_assets != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check HTML changes
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_FULL_REBUILD: ${{ inputs.full_rebuild }}
+        run: |
+          FULL="false"
+          CHANGED=""
+          DELETED=""
+          if [ "$INPUT_FULL_REBUILD" = "true" ] || ! git -c safe.directory="$PWD" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            FULL="true"
+          else
+            CHANGED=$(git -c safe.directory="$PWD" diff --name-only --diff-filter=ACMR HEAD~1 HEAD | tr '\n' ',' | sed 's/,$//')
+            DELETED=$(git -c safe.directory="$PWD" diff --name-only --diff-filter=D HEAD~1 HEAD | tr '\n' ',' | sed 's/,$//')
+            if [ "${#CHANGED}" -gt 65536 ] || [ "${#DELETED}" -gt 65536 ]; then
+              CHANGED=""
+              DELETED=""
+              FULL="true"
+            fi
+          fi
+          SHOULD_DEPLOY="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FULL" = "true" ]; then
+            SHOULD_DEPLOY="true"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "$LIVE_BRANCH" ]; then
+            MSG=$(git -c safe.directory="$PWD" log -1 --pretty=%B)
+            if echo "$MSG" | grep -Eq "Merge branch 'draft'( into 'live')?|Merge pull request #.*draft|CMS Publish: (Draft -> Live|draft -> live)"; then
+              SHOULD_DEPLOY="true"
+            fi
+          fi
+          RUN="false"
+          if [ "$FULL" = "true" ]; then
+            RUN="true"
+          elif printf '%s,%s' "$CHANGED" "$DELETED" | tr ',' '\n' | grep -Eq '^(content|schemas|forms|templates|components|widgets|styles|static)/'; then
+            RUN="true"
+          fi
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "deleted=$DELETED" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v5
+        if: steps.diff.outputs.run == 'true'
+        with:
+          path: dist/
+          key: live-dist-html-${{ github.sha }}
+          restore-keys: |
+            live-dist-html-
+
+      - uses: actions/cache/restore@v5
+        if: steps.diff.outputs.run == 'true'
+        with:
+          path: .out-frontend
+          key: live-frontend-dist-${{ github.sha }}
+          restore-keys: |
+            live-frontend-dist-
+
+      - name: Run incremental HTML prerender (-task=html)
+        if: steps.diff.outputs.run == 'true'
+        env:
+          FULL_REBUILD: ${{ steps.diff.outputs.full }}
+          CHANGED: ${{ steps.diff.outputs.changed }}
+          DELETED: ${{ steps.diff.outputs.deleted }}
+          AI_BOT_ENABLED: ${{ env.AI_BOT_ENABLED_LIVE }}
+          SITE_URL: ${{ env.SITE_URL_LIVE }}
+        run: |
+          if [ ! -f .out-frontend/.vite/manifest.json ]; then
+            echo "Cold frontend cache -> rebuilding frontend bundle with custom components/widgets"
+            mkdir -p .out-frontend
+            docker run --rm --user "$(id -u):$(id -g)" \
+              -v "$PWD:/app/site:ro" \
+              -v "$PWD/.out-frontend:/out" \
+              --entrypoint /app/build-frontend.sh \
+              "$PRERENDER_IMAGE" /out
+          fi
+          if [ "$FULL_REBUILD" = "true" ]; then
+            echo "Full rebuild requested -> clearing cached dist/ for a clean full HTML build"
+            rm -rf dist
+          fi
+          mkdir -p dist
+          echo "HTML Prerender -> FULL_REBUILD=[$FULL_REBUILD] CHANGED=[${#CHANGED} bytes] DELETED=[${#DELETED} bytes]"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/app/site:ro" \
+            -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
+            -v "$PWD/dist:/app/dist" \
+            -e AI_BOT_ENABLED="$AI_BOT_ENABLED" \
+            -e SITE_URL="$SITE_URL" \
+            "$PRERENDER_IMAGE" \
+            -task=html \
+            -site /app/site \
+            -frontend /app/frontend/dist \
+            -out /app/dist \
+            -changed "${CHANGED:-}" \
+            -deleted "${DELETED:-}"
+
+      - name: Upload HTML & static assets (S3/SFTP)
+        if: steps.diff.outputs.run == 'true' && steps.diff.outputs.deploy == 'true'
+        env:
+          FULL_REBUILD: ${{ steps.diff.outputs.full }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ "$DEPLOY_TARGET" = "s3" ]; then
+            ENDPOINT_ARG=""
+            [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+            # 1. Sync static assets & merged theme CSS (preserve media_lib/* managed in media job)
+            aws s3 sync ./dist/static "s3://$S3_BUCKET/static" \
+              $ENDPOINT_ARG \
+              --exclude "media_lib/*" \
+              --cache-control "public, max-age=31536000, immutable"
+            # 2. Sync HTML pages & root files (preserve static/*, pagefind/*, rag/*, forms/*)
+            aws s3 sync ./dist "s3://$S3_BUCKET/" \
+              $ENDPOINT_ARG \
+              --exclude "static/*" \
+              --exclude "pagefind/*" \
+              --exclude "rag/*" \
+              --exclude "forms/*" \
+              --delete \
+              --cache-control "public, max-age=300, s-maxage=31536000, stale-while-revalidate=604800, stale-if-error=604800"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+              printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+              chmod 600 ~/.ssh/known_hosts
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+              LFTP_SFTP_CONFIRM="no"
+            elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+              echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+              LFTP_SFTP_CONFIRM="yes"
+            else
+              echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+              exit 1
+            fi
+            if [ -n "$SFTP_SSH_KEY" ]; then
+              if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+                printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+              else
+                printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+                printf '\n' >> ~/.ssh/id_deploy
+              fi
+              chmod 600 ~/.ssh/id_deploy
+              if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+                echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+                exit 1
+              fi
+              SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+              OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+            else
+              SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+              export LFTP_PASSWORD="$SFTP_PASSWORD"
+              OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+            fi
+            ASSET_FLAGS="--reverse --parallel=4 --verbose --exclude-glob media_lib/*"
+            HTML_FLAGS="--reverse --delete --exclude-glob static/assets/* --exclude-glob static/media_lib/* --exclude-glob static/custom-*.css* --exclude-glob pagefind/* --exclude-glob rag/* --exclude-glob forms/* --parallel=4 --verbose"
+            if [ "$FULL_REBUILD" != "true" ]; then
+              ASSET_FLAGS="$ASSET_FLAGS --only-newer --ignore-time"
+              HTML_FLAGS="$HTML_FLAGS --only-newer"
+            fi
+            lftp -e "
+              set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+              set sftp:connect-program '$SSH_CMD';
+              set net:max-retries 3;
+              $OPEN_CMD;
+              mirror $ASSET_FLAGS ./dist/static $SFTP_REMOTE_DIR/static;
+              mirror $HTML_FLAGS ./dist $SFTP_REMOTE_DIR;
+              bye
+            "
+          fi
+
+  # ===========================================================================
+  # Form definitions (forms/*.yaml): runtime data for cmd/api
+  # ===========================================================================
+  forms:
+    if: (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && github.event_name != 'schedule' && inputs.prune_assets != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check forms changes
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_FULL_REBUILD: ${{ inputs.full_rebuild }}
+        run: |
+          FULL="false"
+          if [ "$INPUT_FULL_REBUILD" = "true" ] || ! git -c safe.directory="$PWD" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            FULL="true"
+          fi
+          SHOULD_DEPLOY="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FULL" = "true" ]; then
+            SHOULD_DEPLOY="true"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "$LIVE_BRANCH" ]; then
+            MSG=$(git -c safe.directory="$PWD" log -1 --pretty=%B)
+            if echo "$MSG" | grep -Eq "Merge branch 'draft'( into 'live')?|Merge pull request #.*draft|CMS Publish: (Draft -> Live|draft -> live)"; then
+              SHOULD_DEPLOY="true"
+            fi
+          fi
+          RUN="false"
+          if [ "$FULL" = "true" ]; then
+            RUN="true"
+          elif git -c safe.directory="$PWD" diff --name-only HEAD~1 HEAD | grep -Eq '^forms/'; then
+            RUN="true"
+          fi
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+
+      - name: Upload form definitions (S3/SFTP)
+        if: steps.diff.outputs.run == 'true' && steps.diff.outputs.deploy == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_REMOTE_FORMS_DIR: ${{ secrets.SFTP_REMOTE_FORMS_DIR || '' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ "$DEPLOY_TARGET" = "s3" ]; then
+            ENDPOINT_ARG=""
+            [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+            aws s3 sync ./forms "s3://$S3_BUCKET/${FORMS_S3_PREFIX:-forms}" \
+              $ENDPOINT_ARG \
+              --delete \
+              --exclude "*" --include "*.yaml" --include "*.yml" \
+              --cache-control "private, max-age=60"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+              printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+              chmod 600 ~/.ssh/known_hosts
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+              LFTP_SFTP_CONFIRM="no"
+            elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+              echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+              LFTP_SFTP_CONFIRM="yes"
+            else
+              echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+              exit 1
+            fi
+            if [ -n "$SFTP_SSH_KEY" ]; then
+              if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+                printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+              else
+                printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+                printf '\n' >> ~/.ssh/id_deploy
+              fi
+              chmod 600 ~/.ssh/id_deploy
+              if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+                echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+                exit 1
+              fi
+              SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+              OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+            else
+              SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+              export LFTP_PASSWORD="$SFTP_PASSWORD"
+              OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+            fi
+            FORMS_DIR="${SFTP_REMOTE_FORMS_DIR:-$SFTP_REMOTE_DIR/forms}"
+            echo "SFTP forms target: $FORMS_DIR"
+            lftp -e "
+              set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+              set sftp:connect-program '$SSH_CMD';
+              set net:max-retries 3;
+              $OPEN_CMD;
+              mirror --reverse --delete --no-perms --parallel=2 --verbose ./forms $FORMS_DIR;
+              bye
+            "
+          fi
+
+  # ===========================================================================
+  # STEP 3: Upload media_lib/ changes to MEDIA_STORAGE_LIVE (when MEDIA_STORAGE_DRAFT == "git")
+  # ===========================================================================
+  media:
+    if: (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && github.event_name != 'schedule' && inputs.prune_assets != true && (vars.MEDIA_STORAGE_DRAFT == '' || vars.MEDIA_STORAGE_DRAFT == 'git')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check media_lib changes
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_FULL_REBUILD: ${{ inputs.full_rebuild }}
+        run: |
+          FULL="false"
+          if [ "$INPUT_FULL_REBUILD" = "true" ] || ! git -c safe.directory="$PWD" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            FULL="true"
+          fi
+          SHOULD_DEPLOY="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FULL" = "true" ]; then
+            SHOULD_DEPLOY="true"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "$LIVE_BRANCH" ]; then
+            MSG=$(git -c safe.directory="$PWD" log -1 --pretty=%B)
+            if echo "$MSG" | grep -Eq "Merge branch 'draft'( into 'live')?|Merge pull request #.*draft|CMS Publish: (Draft -> Live|draft -> live)"; then
+              SHOULD_DEPLOY="true"
+            fi
+          fi
+          RUN="false"
+          if [ "$FULL" = "true" ]; then
+            RUN="true"
+          elif git -c safe.directory="$PWD" diff --name-only HEAD~1 HEAD | grep -Eq '^media_lib/'; then
+            RUN="true"
+          fi
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+
+      - name: Upload media_lib/ to MEDIA_STORAGE_LIVE (S3/SFTP)
+        if: steps.diff.outputs.run == 'true' && steps.diff.outputs.deploy == 'true'
+        env:
+          FULL_REBUILD: ${{ steps.diff.outputs.full }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ "$MEDIA_STORAGE_LIVE" = "s3" ]; then
+            ENDPOINT_ARG=""
+            [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+            aws s3 sync ./media_lib "s3://$S3_BUCKET/static/media_lib" \
+              $ENDPOINT_ARG \
+              --delete \
+              --cache-control "public, max-age=31536000, immutable"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+              printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+              chmod 600 ~/.ssh/known_hosts
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+              LFTP_SFTP_CONFIRM="no"
+            elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+              echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+              LFTP_SFTP_CONFIRM="yes"
+            else
+              echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+              exit 1
+            fi
+            if [ -n "$SFTP_SSH_KEY" ]; then
+              if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+                printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+              else
+                printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+                printf '\n' >> ~/.ssh/id_deploy
+              fi
+              chmod 600 ~/.ssh/id_deploy
+              if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+                echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+                exit 1
+              fi
+              SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+              OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+            else
+              SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+              export LFTP_PASSWORD="$SFTP_PASSWORD"
+              OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+            fi
+            MEDIA_FLAGS="--reverse --delete --parallel=4 --verbose"
+            if [ "$FULL_REBUILD" != "true" ]; then
+              MEDIA_FLAGS="$MEDIA_FLAGS --only-newer --ignore-time"
+            fi
+            lftp -e "
+              set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+              set sftp:connect-program '$SSH_CMD';
+              set net:max-retries 3;
+              $OPEN_CMD;
+              mirror $MEDIA_FLAGS ./media_lib $SFTP_REMOTE_DIR/static/media_lib;
+              bye
+            "
+          fi
+
+  # ===========================================================================
+  # STEP 4: Incremental Pagefind Search Index (-task=pagefind) -> Upload immediately
+  # ===========================================================================
+  pagefind:
+    if: (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && github.event_name != 'schedule' && inputs.prune_assets != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check Pagefind changes
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_FULL_REBUILD: ${{ inputs.full_rebuild }}
+        run: |
+          FULL="false"
+          CHANGED=""
+          DELETED=""
+          if [ "$INPUT_FULL_REBUILD" = "true" ] || ! git -c safe.directory="$PWD" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            FULL="true"
+          else
+            CHANGED=$(git -c safe.directory="$PWD" diff --name-only --diff-filter=ACMR HEAD~1 HEAD | tr '\n' ',' | sed 's/,$//')
+            DELETED=$(git -c safe.directory="$PWD" diff --name-only --diff-filter=D HEAD~1 HEAD | tr '\n' ',' | sed 's/,$//')
+            if [ "${#CHANGED}" -gt 65536 ] || [ "${#DELETED}" -gt 65536 ]; then
+              CHANGED=""
+              DELETED=""
+              FULL="true"
+            fi
+          fi
+          SHOULD_DEPLOY="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FULL" = "true" ]; then
+            SHOULD_DEPLOY="true"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "$LIVE_BRANCH" ]; then
+            MSG=$(git -c safe.directory="$PWD" log -1 --pretty=%B)
+            if echo "$MSG" | grep -Eq "Merge branch 'draft'( into 'live')?|Merge pull request #.*draft|CMS Publish: (Draft -> Live|draft -> live)"; then
+              SHOULD_DEPLOY="true"
+            fi
+          fi
+          RUN="false"
+          if [ "$FULL" = "true" ]; then
+            RUN="true"
+          elif printf '%s,%s' "$CHANGED" "$DELETED" | tr ',' '\n' | grep -Eq '^(content|schemas|media_lib)/'; then
+            RUN="true"
+          fi
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "deleted=$DELETED" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v5
+        if: steps.diff.outputs.run == 'true'
+        with:
+          path: dist/pagefind/
+          key: live-pagefind-${{ github.sha }}
+          restore-keys: |
+            live-pagefind-
+
+      - name: Build Pagefind index (-task=pagefind)
+        if: steps.diff.outputs.run == 'true'
+        env:
+          FULL_REBUILD: ${{ steps.diff.outputs.full }}
+          CHANGED: ${{ steps.diff.outputs.changed }}
+          DELETED: ${{ steps.diff.outputs.deleted }}
+        run: |
+          if [ "$FULL_REBUILD" = "true" ]; then
+            rm -rf dist/pagefind
+          fi
+          mkdir -p dist
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/app/site:ro" \
+            -v "$PWD/dist:/app/dist" \
+            "$PRERENDER_IMAGE" \
+            -task=pagefind \
+            -site /app/site \
+            -frontend /app/frontend/dist \
+            -out /app/dist \
+            -changed "${CHANGED:-}" \
+            -deleted "${DELETED:-}"
+
+      - name: Upload Pagefind index (S3/SFTP)
+        if: steps.diff.outputs.run == 'true' && steps.diff.outputs.deploy == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ "$DEPLOY_TARGET" = "s3" ]; then
+            ENDPOINT_ARG=""
+            [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+            aws s3 sync ./dist/pagefind "s3://$S3_BUCKET/pagefind" \
+              $ENDPOINT_ARG \
+              --delete \
+              --cache-control "public, max-age=300, stale-while-revalidate=86400"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+              printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+              chmod 600 ~/.ssh/known_hosts
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+              LFTP_SFTP_CONFIRM="no"
+            elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+              echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+              LFTP_SFTP_CONFIRM="yes"
+            else
+              echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+              exit 1
+            fi
+            if [ -n "$SFTP_SSH_KEY" ]; then
+              if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+                printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+              else
+                printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+                printf '\n' >> ~/.ssh/id_deploy
+              fi
+              chmod 600 ~/.ssh/id_deploy
+              if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+                echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+                exit 1
+              fi
+              SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+              OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+            else
+              SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+              export LFTP_PASSWORD="$SFTP_PASSWORD"
+              OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+            fi
+            lftp -e "
+              set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+              set sftp:connect-program '$SSH_CMD';
+              set net:max-retries 3;
+              $OPEN_CMD;
+              mirror --reverse --delete --parallel=4 --verbose ./dist/pagefind $SFTP_REMOTE_DIR/pagefind;
+              bye
+            "
+          fi
+
+  # ===========================================================================
+  # STEP 5: RAG Bot Index (-task=rag) -> Upload immediately
+  # ===========================================================================
+  rag:
+    if: (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && github.event_name != 'schedule' && inputs.prune_assets != true && vars.AI_BOT_ENABLED_LIVE != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check RAG changes
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_FULL_REBUILD: ${{ inputs.full_rebuild }}
+        run: |
+          FULL="false"
+          if [ "$INPUT_FULL_REBUILD" = "true" ] || ! git -c safe.directory="$PWD" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            FULL="true"
+          fi
+          SHOULD_DEPLOY="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FULL" = "true" ]; then
+            SHOULD_DEPLOY="true"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "$LIVE_BRANCH" ]; then
+            MSG=$(git -c safe.directory="$PWD" log -1 --pretty=%B)
+            if echo "$MSG" | grep -Eq "Merge branch 'draft'( into 'live')?|Merge pull request #.*draft|CMS Publish: (Draft -> Live|draft -> live)"; then
+              SHOULD_DEPLOY="true"
+            fi
+          fi
+          RUN="false"
+          if [ "$FULL" = "true" ]; then
+            RUN="true"
+          elif git -c safe.directory="$PWD" diff --name-only HEAD~1 HEAD | grep -Eq '^(content|schemas|media_lib)/'; then
+            RUN="true"
+          fi
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v5
+        if: steps.diff.outputs.run == 'true'
+        with:
+          path: .cache/rag/
+          key: live-rag-embed-${{ github.sha }}
+          restore-keys: |
+            live-rag-embed-
+
+      - name: Build RAG index (-task=rag)
+        if: steps.diff.outputs.run == 'true'
+        env:
+          RAG_EMBED_API_KEY: ${{ secrets.RAG_EMBED_API_KEY || '' }}
+        run: |
+          mkdir -p dist .cache/rag
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/app/site:ro" \
+            -v "$PWD/dist:/app/dist" \
+            -v "$PWD/.cache/rag:/app/.cache/rag" \
+            -e RAG_EMBED_API_URL="$RAG_EMBED_API_URL" \
+            -e RAG_EMBED_MODEL="$RAG_EMBED_MODEL" \
+            -e RAG_EMBED_TIMEOUT_SEC="$RAG_EMBED_TIMEOUT_SEC" \
+            -e RAG_EMBED_API_KEY="$RAG_EMBED_API_KEY" \
+            -e RAG_EMBED_CACHE_PATH="/app/.cache/rag/embed-cache.json" \
+            "$PRERENDER_IMAGE" \
+            -task=rag \
+            -site /app/site \
+            -out /app/dist
+
+      - name: Upload RAG index (S3/SFTP)
+        if: steps.diff.outputs.run == 'true' && steps.diff.outputs.deploy == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ "$DEPLOY_TARGET" = "s3" ]; then
+            ENDPOINT_ARG=""
+            [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+            aws s3 sync ./dist/rag "s3://$S3_BUCKET/rag" \
+              $ENDPOINT_ARG \
+              --delete \
+              --cache-control "private, max-age=60"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+              printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+              chmod 600 ~/.ssh/known_hosts
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+              LFTP_SFTP_CONFIRM="no"
+            elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+              echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+              HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+              LFTP_SFTP_CONFIRM="yes"
+            else
+              echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+              exit 1
+            fi
+            if [ -n "$SFTP_SSH_KEY" ]; then
+              if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+                printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+              else
+                printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+                printf '\n' >> ~/.ssh/id_deploy
+              fi
+              chmod 600 ~/.ssh/id_deploy
+              if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+                echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+                exit 1
+              fi
+              SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+              OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+            else
+              SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+              export LFTP_PASSWORD="$SFTP_PASSWORD"
+              OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+            fi
+            lftp -e "
+              set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+              set sftp:connect-program '$SSH_CMD';
+              set net:max-retries 3;
+              $OPEN_CMD;
+              mirror --reverse --delete --parallel=4 --verbose ./dist/rag $SFTP_REMOTE_DIR/rag;
+              bye
+            "
+          fi
+
+  # ===========================================================================
+  # Scheduled / Manual Retention Cleanup of Unreferenced Old Hashed Assets
+  # ===========================================================================
+  prune_old_assets_cache:
+    if: (vars.DEPLOY_TARGET == 's3' || vars.DEPLOY_TARGET == 'sftp') && (github.event_name == 'schedule' || inputs.prune_assets == true)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache/restore@v5
+        with:
+          path: dist/
+          key: live-dist-html-${{ github.sha }}
+          restore-keys: |
+            live-dist-html-
+
+      - uses: actions/cache/restore@v5
+        with:
+          path: .out-frontend
+          key: live-frontend-dist-${{ github.sha }}
+          restore-keys: |
+            live-frontend-dist-
+
+      - name: Prune unreferenced hashed assets older than retention window
+        env:
+          SITE_URL: ${{ env.SITE_URL_LIVE }}
+        run: |
+          if [ ! -f .out-frontend/.vite/manifest.json ]; then
+            echo "Skipping asset cleanup: .out-frontend cache is missing (run full_rebuild=true first)."
+            mkdir -p dist/static/assets
+            exit 0
+          fi
+          mkdir -p dist/static/assets
+          echo "Pruning unreferenced hashed assets older than ${ASSET_RETENTION_DAYS} days..."
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/app/site:ro" \
+            -v "$PWD/.out-frontend:/app/frontend/dist:ro" \
+            -v "$PWD/dist:/app/dist" \
+            -e SITE_URL="$SITE_URL" \
+            "$PRERENDER_IMAGE" \
+            -task=html \
+            -site /app/site \
+            -frontend /app/frontend/dist \
+            -out /app/dist \
+            -changed "content/settings.yaml" \
+            -prune-assets-days "$ASSET_RETENTION_DAYS"
+
+      - uses: actions/cache/save@v5
+        with:
+          path: dist/
+          key: live-dist-html-cleanup-${{ github.sha }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pruned-assets
+          path: dist/static/assets/
+          retention-days: 1
+
+  prune_old_assets_s3:
+    needs: [prune_old_assets_cache]
+    if: (github.event_name == 'schedule' || inputs.prune_assets == true) && vars.DEPLOY_TARGET == 's3'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: pruned-assets
+          path: dist/static/assets/
+
+      - name: Sync pruned hashed assets to S3
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || secrets.AWS_DEFAULT_REGION || 'us-east-1' }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+        run: |
+          if [ ! -d ./dist/static/assets ] || [ -z "$(ls -A ./dist/static/assets 2>/dev/null)" ]; then
+            echo "Skipping asset cleanup sync: ./dist/static/assets is empty; refusing to run --delete sync."
+            exit 0
+          fi
+          ENDPOINT_ARG=""
+          [ -n "$S3_ENDPOINT_URL" ] && ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+          aws s3 sync ./dist/static/assets "s3://$S3_BUCKET/static/assets" \
+            $ENDPOINT_ARG \
+            --delete \
+            --cache-control "public, max-age=31536000, immutable"
+
+  prune_old_assets_sftp:
+    needs: [prune_old_assets_cache]
+    if: (github.event_name == 'schedule' || inputs.prune_assets == true) && vars.DEPLOY_TARGET == 'sftp'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: pruned-assets
+          path: dist/static/assets/
+
+      - name: Sync pruned hashed assets to SFTP
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST || 'sftp.example.com' }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT || '22' }}
+          SFTP_USER: ${{ secrets.SFTP_USER || 'deploy-user' }}
+          SFTP_SSH_KEY: ${{ secrets.SFTP_SSH_KEY || '' }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD || '' }}
+          SFTP_REMOTE_DIR: ${{ secrets.SFTP_REMOTE_DIR || '/var/www/html' }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS || '' }}
+          SFTP_ALLOW_INSECURE_HOST_KEY: ${{ vars.SFTP_ALLOW_INSECURE_HOST_KEY || 'false' }}
+        run: |
+          if [ ! -d ./dist/static/assets ] || [ -z "$(ls -A ./dist/static/assets 2>/dev/null)" ]; then
+            echo "Skipping asset cleanup sync: ./dist/static/assets is empty; refusing to run --delete sync."
+            exit 0
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp openssh-client >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          if [ -n "$SFTP_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            chmod 600 ~/.ssh/known_hosts
+            HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+            LFTP_SFTP_CONFIRM="no"
+          elif [ "$SFTP_ALLOW_INSECURE_HOST_KEY" = "true" ]; then
+            echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+            HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+            LFTP_SFTP_CONFIRM="yes"
+          else
+            echo "ERROR: SFTP_KNOWN_HOSTS secret is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+            exit 1
+          fi
+          if [ -n "$SFTP_SSH_KEY" ]; then
+            if printf '%s' "$SFTP_SSH_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+              printf '%s\n' "$SFTP_SSH_KEY" > ~/.ssh/id_deploy
+            else
+              printf '%s' "$SFTP_SSH_KEY" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+              printf '\n' >> ~/.ssh/id_deploy
+            fi
+            chmod 600 ~/.ssh/id_deploy
+            if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+              echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+              exit 1
+            fi
+            SSH_CMD="ssh -a -x -i $HOME/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes $HOST_KEY_OPTS"
+            OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:$SFTP_PORT"
+          else
+            SSH_CMD="ssh -a -x $HOST_KEY_OPTS"
+            export LFTP_PASSWORD="$SFTP_PASSWORD"
+            OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:$SFTP_PORT"
+          fi
+          lftp -e "
+            set sftp:auto-confirm $LFTP_SFTP_CONFIRM;
+            set sftp:connect-program '$SSH_CMD';
+            set net:max-retries 3;
+            $OPEN_CMD;
+            mirror --reverse --delete --parallel=4 --verbose ./dist/static/assets $SFTP_REMOTE_DIR/static/assets;
+            bye
+          "

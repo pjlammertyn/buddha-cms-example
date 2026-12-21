@@ -1,0 +1,766 @@
+# Standalone Site Content CI/CD Pipeline (GitLab CI)
+# Uses the published Buddha-CMS prerender container from GitHub Container Registry:
+#   ghcr.io/pjlammertyn/buddha-cms/prerender:latest
+#
+# Runtime containers are pulled directly from ghcr.io/pjlammertyn/buddha-cms/:
+#   - cms:latest       (Draft authoring & preview only — never deploy to live)
+#   - api:latest       (Forms API)
+#   - bot:latest       (Optional AI RAG Chat Bot)
+#   - demo:latest      (Optional standalone demo)
+#   - prerender:latest (Used by this pipeline)
+#
+# All ghcr.io/pjlammertyn/buddha-cms/* packages are public (no DOCKER_AUTH_CONFIG needed).
+
+stages:
+  - frontend
+  - html
+  - media
+  - pagefind
+  - rag
+  - cleanup
+
+variables:
+  # Set DEPLOY_TARGET in GitLab CI/CD Variables to "s3" or "sftp"
+  DEPLOY_TARGET: "sftp"
+  LIVE_BRANCH: "live"
+  DRAFT_BRANCH: "draft"
+  # Media storage backend for Draft ("git" enables Step 3 media_lib/ sync on Live merge)
+  MEDIA_STORAGE_DRAFT: "git"
+  # Live media storage target ("sftp" default, or "s3") used by Step 3 when MEDIA_STORAGE_DRAFT == "git"
+  MEDIA_STORAGE_LIVE: "sftp"
+  # Target S3 key prefix for deploy_forms_s3 (default "forms")
+  FORMS_S3_PREFIX: "forms"
+  # Enable/disable the AI RAG Chat Bot widget and Step 5 RAG index in Live
+  AI_BOT_ENABLED_LIVE: "true"
+  # Optional Hybrid RAG Retrieval (BM25 + int8 embeddings + RRF; leave RAG_EMBED_API_URL empty for BM25-only)
+  # Set RAG_EMBED_API_KEY (Masked & Protected) in GitLab CI/CD Variables if your embedding endpoint requires Bearer auth.
+  RAG_EMBED_API_URL: ""
+  RAG_EMBED_MODEL: "bge-m3"
+  RAG_EMBED_TIMEOUT_SEC: "120"
+  # Public base URL for Live (overrides site_url in content/settings.yaml for sitemap.xml, robots.txt, and canonicals)
+  SITE_URL_LIVE: ""
+  # SFTP deployment variables (dummy placeholders — override in GitLab Settings -> CI/CD -> Variables)
+  SFTP_HOST: "sftp.example.com"
+  SFTP_PORT: "22"
+  SFTP_USER: "deploy-user"
+  SFTP_REMOTE_DIR: "/var/www/html"
+  # Remote directory for deploy_forms_sftp (empty defaults to $SFTP_REMOTE_DIR/forms)
+  SFTP_REMOTE_FORMS_DIR: ""
+  # SSH host verification for SFTP deploys (File or raw known_hosts lines; set SFTP_ALLOW_INSECURE_HOST_KEY=true only for temporary dev use)
+  SFTP_KNOWN_HOSTS: ""
+  SFTP_ALLOW_INSECURE_HOST_KEY: "false"
+  # WARNING: Dummy placeholder only! Never commit real passwords to git.
+  # Define SFTP_PASSWORD (Masked & Protected) or SFTP_SSH_KEY (Variable or File, Masked & Protected; raw or base64-encoded) in GitLab CI/CD Variables.
+  SFTP_PASSWORD: "CHANGE_ME_IN_GITLAB_CI_VARIABLES"
+  # Retention window (days) before unreferenced old hashed JS/CSS assets are pruned (must exceed SWR window)
+  ASSET_RETENTION_DAYS: "14"
+  # Shallow fetch with depth 2 is enough for git diff HEAD~1 HEAD while keeping clones fast
+  GIT_DEPTH: "2"
+  # Container images
+  IMAGE_PRERENDER: "ghcr.io/pjlammertyn/buddha-cms/prerender:latest"
+  IMAGE_ALPINE: "docker.io/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab"
+  IMAGE_AWS_CLI: "docker.io/amazon/aws-cli:2.22.0@sha256:de60944022e023e69cc50e3cfc91766d0788c27586b01fb77806bc435b484a35"
+  FULL_REBUILD:
+    value: "false"
+    options:
+      - "false"
+      - "true"
+    description: "Set to 'true' to force a clean full production rebuild (frontend + all HTML + media_lib + Pagefind + RAG + full sync)."
+
+# Shared SFTP helper (verifies SSH host keys via SFTP_KNOWN_HOSTS unless
+# SFTP_ALLOW_INSECURE_HOST_KEY=true is explicitly set; supports SFTP_SSH_KEY as
+# base64-encoded Masked variable, raw key, or File variable, or falls back to SFTP_PASSWORD)
+.sftp_base:
+  image: $IMAGE_ALPINE
+  before_script:
+    - apk add --no-cache lftp openssh-client
+    - |
+      mkdir -p ~/.ssh && chmod 700 ~/.ssh
+      if [ -n "${SFTP_KNOWN_HOSTS:-}" ]; then
+        if [ -f "$SFTP_KNOWN_HOSTS" ]; then
+          cp "$SFTP_KNOWN_HOSTS" "$HOME/.ssh/known_hosts"
+        else
+          printf '%s\n' "$SFTP_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+        fi
+        chmod 600 ~/.ssh/known_hosts
+        HOST_KEY_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+        LFTP_SFTP_CONFIRM="no"
+      elif [ "${SFTP_ALLOW_INSECURE_HOST_KEY:-false}" = "true" ]; then
+        echo "WARNING: SFTP_KNOWN_HOSTS is not set and SFTP_ALLOW_INSECURE_HOST_KEY=true; disabling SSH host key verification." >&2
+        HOST_KEY_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        LFTP_SFTP_CONFIRM="yes"
+      else
+        echo "ERROR: SFTP_KNOWN_HOSTS is required for SSH host key verification (or set SFTP_ALLOW_INSECURE_HOST_KEY=true explicitly)." >&2
+        exit 1
+      fi
+      if [ -n "${SFTP_SSH_KEY:-}" ]; then
+        if [ -f "$SFTP_SSH_KEY" ]; then
+          KEY_DATA=$(cat "$SFTP_SSH_KEY")
+        else
+          KEY_DATA="$SFTP_SSH_KEY"
+        fi
+        if printf '%s' "$KEY_DATA" | grep -q "BEGIN.*PRIVATE KEY"; then
+          printf '%s\n' "$KEY_DATA" > ~/.ssh/id_deploy
+        else
+          printf '%s' "$KEY_DATA" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_deploy
+          printf '\n' >> ~/.ssh/id_deploy
+        fi
+        chmod 600 ~/.ssh/id_deploy
+        echo "SFTP auth: SSH key -> ${SFTP_USER}@${SFTP_HOST}:${SFTP_PORT:-22} (remote: ${SFTP_REMOTE_DIR})"
+        if ! ssh-keygen -y -f "$HOME/.ssh/id_deploy" >/dev/null 2>&1; then
+          echo "ERROR: SFTP_SSH_KEY is not a valid OpenSSH private key (check base64 encoding or key format)." >&2
+          exit 1
+        fi
+        {
+          printf 'export SSH_CMD="ssh -a -x -i %s/.ssh/id_deploy -o BatchMode=yes -o IdentitiesOnly=yes %s"\n' "$HOME" "$HOST_KEY_OPTS"
+          printf 'export LFTP_SFTP_CONFIRM="%s"\n' "$LFTP_SFTP_CONFIRM"
+          printf '%s\n' 'export OPEN_CMD="open -u $SFTP_USER, sftp://$SFTP_HOST:${SFTP_PORT:-22}"'
+        } > /tmp/sftp_env.sh
+      else
+        echo "SFTP auth: password -> ${SFTP_USER}@${SFTP_HOST}:${SFTP_PORT:-22} (remote: ${SFTP_REMOTE_DIR})"
+        {
+          printf 'export SSH_CMD="ssh -a -x %s"\n' "$HOST_KEY_OPTS"
+          printf 'export LFTP_SFTP_CONFIRM="%s"\n' "$LFTP_SFTP_CONFIRM"
+          printf '%s\n' 'export LFTP_PASSWORD="$SFTP_PASSWORD"'
+          printf '%s\n' 'export OPEN_CMD="open --env-password -u $SFTP_USER sftp://$SFTP_HOST:${SFTP_PORT:-22}"'
+        } > /tmp/sftp_env.sh
+      fi
+
+# Shared inline git diff helper (runs directly inside $IMAGE_PRERENDER — no separate prepare job/container)
+.git_detect_changes: &git_detect_changes
+  - |
+    if [ -n "${CI_SERVER_TLS_CA_FILE:-}" ] && [ -f "$CI_SERVER_TLS_CA_FILE" ]; then
+      export GIT_SSL_CAINFO="$CI_SERVER_TLS_CA_FILE"
+    fi
+    CHANGED=""
+    DELETED=""
+    FORCE_FULL="false"
+    if [ "$FULL_REBUILD" = "true" ]; then
+      FORCE_FULL="true"
+      echo "FULL_REBUILD=true -> clean full build"
+    elif [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] && [ "$CI_COMMIT_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+      if ! git -c safe.directory="$CI_PROJECT_DIR" cat-file -e "${CI_COMMIT_BEFORE_SHA}^{commit}" 2>/dev/null; then
+        git -c safe.directory="$CI_PROJECT_DIR" fetch --depth=2 origin "$CI_COMMIT_BEFORE_SHA" || true
+      fi
+      if git -c safe.directory="$CI_PROJECT_DIR" cat-file -e "${CI_COMMIT_BEFORE_SHA}^{commit}" 2>/dev/null; then
+        CHANGED=$(git -c safe.directory="$CI_PROJECT_DIR" diff --name-only --diff-filter=ACMR "$CI_COMMIT_BEFORE_SHA" "$CI_COMMIT_SHA" | tr '\n' ',' | sed 's/,$//')
+        DELETED=$(git -c safe.directory="$CI_PROJECT_DIR" diff --name-only --diff-filter=D "$CI_COMMIT_BEFORE_SHA" "$CI_COMMIT_SHA" | tr '\n' ',' | sed 's/,$//')
+      else
+        echo "Base commit $CI_COMMIT_BEFORE_SHA unavailable -> forcing clean full rebuild"
+        FORCE_FULL="true"
+      fi
+    elif git -c safe.directory="$CI_PROJECT_DIR" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+      CHANGED=$(git -c safe.directory="$CI_PROJECT_DIR" diff --name-only --diff-filter=ACMR HEAD~1 HEAD | tr '\n' ',' | sed 's/,$//')
+      DELETED=$(git -c safe.directory="$CI_PROJECT_DIR" diff --name-only --diff-filter=D HEAD~1 HEAD | tr '\n' ',' | sed 's/,$//')
+    fi
+    if [ "${#CHANGED}" -gt 65536 ] || [ "${#DELETED}" -gt 65536 ]; then
+      echo "Change list too large (${#CHANGED} / ${#DELETED} bytes) -> falling back to clean full rebuild"
+      CHANGED=""
+      DELETED=""
+      FORCE_FULL="true"
+    fi
+    export CHANGED DELETED FORCE_FULL
+
+# =============================================================================
+# STEP 1: Build Frontend (Vite + ./components + ./widgets) -> Upload immediately
+#         Runs only when custom TS components/widgets change; uploads hashed
+#         assets BEFORE Step 2 so newly prerendered HTML never 404s.
+# =============================================================================
+build_frontend:
+  stage: frontend
+  image:
+    name: $IMAGE_PRERENDER
+    entrypoint: [""]
+  needs: []
+  cache:
+    - key: "live-frontend-dist"
+      paths:
+        - .out-frontend/
+  script:
+    - |
+      mkdir -p /app/site "$CI_PROJECT_DIR/.out-frontend"
+      rm -rf /app/site/components /app/site/widgets
+      if [ -d "$CI_PROJECT_DIR/components" ]; then cp -a --no-preserve=ownership "$CI_PROJECT_DIR/components" /app/site/components; fi
+      if [ -d "$CI_PROJECT_DIR/widgets" ]; then cp -a --no-preserve=ownership "$CI_PROJECT_DIR/widgets" /app/site/widgets; fi
+      /app/build-frontend.sh "$CI_PROJECT_DIR/.out-frontend"
+  artifacts:
+    expire_in: 2 hours
+    paths:
+      - .out-frontend/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $FULL_REBUILD == "true"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH'
+      changes:
+        - components/**/*.ts
+        - widgets/**/*.ts
+
+deploy_frontend_s3:
+  stage: frontend
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs:
+    - job: build_frontend
+      artifacts: true
+  script:
+    - |
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      # Upload hashed frontend assets WITHOUT --delete so cached/SWR HTML never 404s
+      aws s3 sync ./.out-frontend "s3://$S3_BUCKET/static" \
+        $ENDPOINT_ARG \
+        --cache-control "public, max-age=31536000, immutable"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 's3' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 's3'"
+      changes:
+        - components/**/*.ts
+        - widgets/**/*.ts
+
+deploy_frontend_sftp:
+  extends: .sftp_base
+  stage: frontend
+  needs:
+    - job: build_frontend
+      artifacts: true
+  script:
+    - |
+      . /tmp/sftp_env.sh
+      FLAGS="--reverse --parallel=4 --verbose"
+      if [ "$FULL_REBUILD" != "true" ]; then
+        FLAGS="$FLAGS --only-newer --ignore-time"
+      fi
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror $FLAGS ./.out-frontend $SFTP_REMOTE_DIR/static;
+        bye
+      "
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 'sftp' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 'sftp'"
+      changes:
+        - components/**/*.ts
+        - widgets/**/*.ts
+
+# =============================================================================
+# STEP 2: Incremental HTML Prerender (-task=html) -> Upload immediately to SFTP/S3
+# =============================================================================
+prerender_html:
+  stage: html
+  image:
+    name: $IMAGE_PRERENDER
+    entrypoint: [""]
+  needs:
+    - job: build_frontend
+      optional: true
+      artifacts: true
+  cache:
+    - key: "live-dist-html-cache"
+      paths:
+        - dist/
+    - key: "live-frontend-dist"
+      paths:
+        - .out-frontend/
+      policy: pull
+  variables:
+    AI_BOT_ENABLED: "$AI_BOT_ENABLED_LIVE"
+    SITE_URL: "$SITE_URL_LIVE"
+  before_script: *git_detect_changes
+  script:
+    - |
+      if [ ! -f "$CI_PROJECT_DIR/.out-frontend/.vite/manifest.json" ]; then
+        echo "Cold frontend cache -> rebuilding frontend bundle with custom components/widgets"
+        mkdir -p /app/site "$CI_PROJECT_DIR/.out-frontend"
+        rm -rf /app/site/components /app/site/widgets
+        if [ -d "$CI_PROJECT_DIR/components" ]; then cp -a --no-preserve=ownership "$CI_PROJECT_DIR/components" /app/site/components; fi
+        if [ -d "$CI_PROJECT_DIR/widgets" ]; then cp -a --no-preserve=ownership "$CI_PROJECT_DIR/widgets" /app/site/widgets; fi
+        /app/build-frontend.sh "$CI_PROJECT_DIR/.out-frontend"
+      fi
+      if [ "$FORCE_FULL" = "true" ]; then
+        echo "Full rebuild requested -> clearing cached dist/ for a clean full HTML build"
+        rm -rf "$CI_PROJECT_DIR/dist"
+      fi
+      mkdir -p "$CI_PROJECT_DIR/dist"
+      echo "HTML Prerender -> FULL_REBUILD=[$FULL_REBUILD] CHANGED=[${#CHANGED} bytes] DELETED=[${#DELETED} bytes]"
+      /app/prerender \
+        -task=html \
+        -site "$CI_PROJECT_DIR" \
+        -frontend "$CI_PROJECT_DIR/.out-frontend" \
+        -out "$CI_PROJECT_DIR/dist" \
+        -changed "${CHANGED:-}" \
+        -deleted "${DELETED:-}"
+  artifacts:
+    expire_in: 2 hours
+    paths:
+      - dist/
+    exclude:
+      - dist/static/media_lib
+      - dist/static/media_lib/**/*
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $FULL_REBUILD == "true"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH'
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - forms/**/*
+        - templates/**/*
+        - components/**/*
+        - widgets/**/*
+        - styles/**/*
+        - static/**/*
+
+deploy_html_s3:
+  stage: html
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs:
+    - job: prerender_html
+      artifacts: true
+  script:
+    - |
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      # 1. Sync static assets & merged theme CSS (preserve media_lib/* managed in Step 3)
+      aws s3 sync ./dist/static "s3://$S3_BUCKET/static" \
+        $ENDPOINT_ARG \
+        --exclude "media_lib/*" \
+        --cache-control "public, max-age=31536000, immutable"
+      # 2. Sync HTML pages & root files (preserve static/*, pagefind/*, and rag/*)
+      aws s3 sync ./dist "s3://$S3_BUCKET/" \
+        $ENDPOINT_ARG \
+        --exclude "static/*" \
+        --exclude "pagefind/*" \
+        --exclude "rag/*" \
+        --exclude "forms/*" \
+        --delete \
+        --cache-control "public, max-age=300, s-maxage=31536000, stale-while-revalidate=604800, stale-if-error=604800"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 's3' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 's3'"
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - forms/**/*
+        - templates/**/*
+        - components/**/*
+        - widgets/**/*
+        - styles/**/*
+        - static/**/*
+
+deploy_html_sftp:
+  extends: .sftp_base
+  stage: html
+  needs:
+    - job: prerender_html
+      artifacts: true
+  script:
+    - |
+      . /tmp/sftp_env.sh
+      ASSET_FLAGS="--reverse --parallel=4 --verbose --exclude-glob media_lib/*"
+      HTML_FLAGS="--reverse --delete --exclude-glob static/assets/* --exclude-glob static/media_lib/* --exclude-glob static/custom-*.css* --exclude-glob pagefind/* --exclude-glob rag/* --exclude-glob forms/* --parallel=4 --verbose"
+      if [ "$FULL_REBUILD" != "true" ]; then
+        ASSET_FLAGS="$ASSET_FLAGS --only-newer --ignore-time"
+        HTML_FLAGS="$HTML_FLAGS --only-newer"
+      fi
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror $ASSET_FLAGS ./dist/static $SFTP_REMOTE_DIR/static;
+        mirror $HTML_FLAGS ./dist $SFTP_REMOTE_DIR;
+        bye
+      "
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 'sftp' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 'sftp'"
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - forms/**/*
+        - templates/**/*
+        - components/**/*
+        - widgets/**/*
+        - styles/**/*
+        - static/**/*
+
+# =============================================================================
+# Form definitions (forms/*.yaml): runtime data for cmd/api, NOT baked into the image.
+# Uploaded to $FORMS_S3_PREFIX (default "forms") in the bucket, or to $SFTP_REMOTE_FORMS_DIR
+# (default $SFTP_REMOTE_DIR/forms) over SFTP. Mount that folder read-only at /site/forms in cms-api.
+# =============================================================================
+deploy_forms_s3:
+  stage: html
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs: []
+  script:
+    - |
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      aws s3 sync ./forms "s3://$S3_BUCKET/${FORMS_S3_PREFIX:-forms}" \
+        $ENDPOINT_ARG \
+        --delete \
+        --exclude "*" --include "*.yaml" --include "*.yml" \
+        --cache-control "private, max-age=60"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 's3' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 's3'"
+      changes:
+        - forms/**/*
+
+deploy_forms_sftp:
+  extends: .sftp_base
+  stage: html
+  needs: []
+  script:
+    - |
+      . /tmp/sftp_env.sh
+      FORMS_DIR="${SFTP_REMOTE_FORMS_DIR:-$SFTP_REMOTE_DIR/forms}"
+      echo "SFTP forms target: $FORMS_DIR"
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror --reverse --delete --no-perms --parallel=2 --verbose ./forms $FORMS_DIR;
+        bye
+      "
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 'sftp' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 'sftp'"
+      changes:
+        - forms/**/*
+
+# =============================================================================
+# STEP 3: Upload media_lib/ changes to MEDIA_STORAGE_LIVE (when MEDIA_STORAGE_DRAFT == "git")
+# =============================================================================
+deploy_media_s3:
+  stage: media
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs: []
+  script:
+    - |
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      aws s3 sync ./media_lib "s3://$S3_BUCKET/static/media_lib" \
+        $ENDPOINT_ARG \
+        --delete \
+        --cache-control "public, max-age=31536000, immutable"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $MEDIA_STORAGE_DRAFT == 'git' && $MEDIA_STORAGE_LIVE == 's3' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $MEDIA_STORAGE_DRAFT == 'git' && $MEDIA_STORAGE_LIVE == 's3'"
+      changes:
+        - media_lib/**/*
+
+deploy_media_sftp:
+  extends: .sftp_base
+  stage: media
+  needs: []
+  script:
+    - |
+      . /tmp/sftp_env.sh
+      MEDIA_FLAGS="--reverse --delete --parallel=4 --verbose"
+      if [ "$FULL_REBUILD" != "true" ]; then
+        MEDIA_FLAGS="$MEDIA_FLAGS --only-newer --ignore-time"
+      fi
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror $MEDIA_FLAGS ./media_lib $SFTP_REMOTE_DIR/static/media_lib;
+        bye
+      "
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $MEDIA_STORAGE_DRAFT == 'git' && $MEDIA_STORAGE_LIVE == 'sftp' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $MEDIA_STORAGE_DRAFT == 'git' && $MEDIA_STORAGE_LIVE == 'sftp'"
+      changes:
+        - media_lib/**/*
+
+# =============================================================================
+# STEP 4: Incremental Pagefind Search Index (-task=pagefind) -> Upload immediately
+# =============================================================================
+build_pagefind:
+  stage: pagefind
+  image:
+    name: $IMAGE_PRERENDER
+    entrypoint: [""]
+  needs: []
+  cache:
+    - key: "live-pagefind-cache"
+      paths:
+        - dist/pagefind/
+  before_script: *git_detect_changes
+  script:
+    - |
+      if [ "$FORCE_FULL" = "true" ]; then
+        rm -rf "$CI_PROJECT_DIR/dist/pagefind"
+      fi
+      mkdir -p "$CI_PROJECT_DIR/dist"
+      /app/prerender \
+        -task=pagefind \
+        -site "$CI_PROJECT_DIR" \
+        -frontend /app/frontend/dist \
+        -out "$CI_PROJECT_DIR/dist" \
+        -changed "${CHANGED:-}" \
+        -deleted "${DELETED:-}"
+  artifacts:
+    expire_in: 2 hours
+    paths:
+      - dist/pagefind/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $FULL_REBUILD == "true"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH'
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - media_lib/**/*
+
+deploy_pagefind_s3:
+  stage: pagefind
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs:
+    - job: build_pagefind
+      artifacts: true
+  script:
+    - |
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      aws s3 sync ./dist/pagefind "s3://$S3_BUCKET/pagefind" \
+        $ENDPOINT_ARG \
+        --delete \
+        --cache-control "public, max-age=300, stale-while-revalidate=86400"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 's3' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 's3'"
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - media_lib/**/*
+
+deploy_pagefind_sftp:
+  extends: .sftp_base
+  stage: pagefind
+  needs:
+    - job: build_pagefind
+      artifacts: true
+  script:
+    - |
+      . /tmp/sftp_env.sh
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror --reverse --delete --parallel=4 --verbose ./dist/pagefind $SFTP_REMOTE_DIR/pagefind;
+        bye
+      "
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 'sftp' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 'sftp'"
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - media_lib/**/*
+
+# =============================================================================
+# STEP 5: RAG Bot Index (-task=rag) -> Upload immediately to SFTP/S3
+# =============================================================================
+build_rag_index:
+  stage: rag
+  image:
+    name: $IMAGE_PRERENDER
+    entrypoint: [""]
+  needs: []
+  cache:
+    - key: "live-rag-embed-cache"
+      paths:
+        - .cache/rag/
+  variables:
+    RAG_EMBED_CACHE_PATH: ".cache/rag/embed-cache.json"
+  script:
+    - |
+      mkdir -p "$CI_PROJECT_DIR/.cache/rag" "$CI_PROJECT_DIR/dist"
+      /app/prerender \
+        -task=rag \
+        -site "$CI_PROJECT_DIR" \
+        -out "$CI_PROJECT_DIR/dist"
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - dist/rag/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $AI_BOT_ENABLED_LIVE == "true" && $FULL_REBUILD == "true"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $AI_BOT_ENABLED_LIVE == "true"'
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - media_lib/**/*
+
+deploy_rag_s3:
+  stage: rag
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs:
+    - job: build_rag_index
+      artifacts: true
+  script:
+    - |
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      aws s3 sync ./dist/rag "s3://$S3_BUCKET/rag" \
+        $ENDPOINT_ARG \
+        --delete \
+        --cache-control "private, max-age=60"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 's3' && $AI_BOT_ENABLED_LIVE == 'true' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 's3' && $AI_BOT_ENABLED_LIVE == 'true'"
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - media_lib/**/*
+
+deploy_rag_sftp:
+  extends: .sftp_base
+  stage: rag
+  needs:
+    - job: build_rag_index
+      artifacts: true
+  script:
+    - |
+      . /tmp/sftp_env.sh
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror --reverse --delete --parallel=4 --verbose ./dist/rag $SFTP_REMOTE_DIR/rag;
+        bye
+      "
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == 'sftp' && $AI_BOT_ENABLED_LIVE == 'true' && ($FULL_REBUILD == 'true' || $CI_PIPELINE_SOURCE == 'web')"
+    - if: "$CI_PIPELINE_SOURCE == 'push' && $CI_COMMIT_BRANCH == $LIVE_BRANCH && $CI_COMMIT_MESSAGE =~ /(Merge branch 'draft'( into 'live')?|CMS Publish: (Draft -> Live|draft -> live))/ && $DEPLOY_TARGET == 'sftp' && $AI_BOT_ENABLED_LIVE == 'true'"
+      changes:
+        - content/**/*
+        - schemas/**/*
+        - media_lib/**/*
+
+# =============================================================================
+# Scheduled / Manual Retention Cleanup of Unreferenced Old Hashed Assets
+# =============================================================================
+prune_old_assets_cache:
+  stage: cleanup
+  image:
+    name: $IMAGE_PRERENDER
+    entrypoint: [""]
+  needs: []
+  cache:
+    - key: "live-dist-html-cache"
+      paths:
+        - dist/
+    - key: "live-frontend-dist"
+      paths:
+        - .out-frontend/
+      policy: pull
+  variables:
+    SITE_URL: "$SITE_URL_LIVE"
+  script:
+    - |
+      mkdir -p "$CI_PROJECT_DIR/dist/static/assets"
+      if [ ! -f "$CI_PROJECT_DIR/.out-frontend/.vite/manifest.json" ]; then
+        echo "Skipping asset cleanup: .out-frontend cache is missing (run build_frontend or FULL_REBUILD=true first)."
+        exit 0
+      fi
+      echo "Pruning unreferenced hashed assets older than ${ASSET_RETENTION_DAYS} days..."
+      /app/prerender \
+        -task=html \
+        -site "$CI_PROJECT_DIR" \
+        -frontend "$CI_PROJECT_DIR/.out-frontend" \
+        -out "$CI_PROJECT_DIR/dist" \
+        -changed "content/settings.yaml" \
+        -prune-assets-days "$ASSET_RETENTION_DAYS"
+  artifacts:
+    expire_in: 2 hours
+    paths:
+      - dist/static/assets/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH'
+      when: manual
+      allow_failure: true
+
+prune_old_assets_s3:
+  stage: cleanup
+  image:
+    name: $IMAGE_AWS_CLI
+    entrypoint: [""]
+  needs:
+    - job: prune_old_assets_cache
+      artifacts: true
+  script:
+    - |
+      if [ ! -d ./dist/static/assets ] || [ -z "$(ls -A ./dist/static/assets 2>/dev/null)" ]; then
+        echo "Skipping asset cleanup sync: ./dist/static/assets is empty; refusing to run --delete sync."
+        exit 0
+      fi
+      ENDPOINT_ARG=""
+      if [ -n "$S3_ENDPOINT_URL" ]; then
+        ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT_URL"
+      fi
+      aws s3 sync ./dist/static/assets "s3://$S3_BUCKET/static/assets" \
+        $ENDPOINT_ARG \
+        --delete \
+        --cache-control "public, max-age=31536000, immutable"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $DEPLOY_TARGET == "s3"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == "s3"'
+      when: on_success
+
+prune_old_assets_sftp:
+  extends: .sftp_base
+  stage: cleanup
+  needs:
+    - job: prune_old_assets_cache
+      artifacts: true
+  script:
+    - |
+      if [ ! -d ./dist/static/assets ] || [ -z "$(ls -A ./dist/static/assets 2>/dev/null)" ]; then
+        echo "Skipping asset cleanup sync: ./dist/static/assets is empty; refusing to run --delete sync."
+        exit 0
+      fi
+      . /tmp/sftp_env.sh
+      lftp -e "
+        set sftp:auto-confirm ${LFTP_SFTP_CONFIRM:-no};
+        set sftp:connect-program '$SSH_CMD';
+        set net:max-retries 3;
+        $OPEN_CMD;
+        mirror --reverse --delete --parallel=4 --verbose ./dist/static/assets $SFTP_REMOTE_DIR/static/assets;
+        bye
+      "
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $DEPLOY_TARGET == "sftp"'
+    - if: '$CI_COMMIT_BRANCH == $LIVE_BRANCH && $DEPLOY_TARGET == "sftp"'
+      when: on_success
